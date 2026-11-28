@@ -52,29 +52,11 @@ pub fn parseReader(self: *Parser, reader: *Reader) !Event {
     if (self.state == .esc_seen) {
         self.state = .ground;
         // Re-enter the ESC dispatch with the next byte
-        const next = try reader.takeByte();
-        switch (next) {
-            0x4E => return .{ .ss2 = try reader.takeByte() },
-            0x4F => return .{ .ss3 = try reader.takeByte() },
-            0x50 => try skipUntilST(reader), // DCS
-            0x58 => try skipUntilST(reader), // SOS
-            0x5B => return self.parseCsi(reader), // CSI
-            0x5D => return self.parseOsc(reader), // OSC
-            0x5E => try skipUntilST(reader), // PM
-            0x5F => return self.parseApc(reader), // APC
-            0x20...0x2F => {
-                try self.buf.append(next);
-                return self.parseEscape(reader);
-            },
-            else => {
-                try self.buf.append(next);
-                return .{ .escape = self.buf.items };
-            },
-        }
+        if (try self.parseEscStart(reader, try reader.takeByte())) |ev| return ev;
     }
     if (self.state == .escape) {
         self.state = .ground;
-        return self.parseEscape(reader);
+        if (try self.parseEscape(reader)) |ev| return ev;
     }
     if (self.state == .ground_utf8) {
         return self.resumeGroundUtf8(reader);
@@ -82,7 +64,7 @@ pub fn parseReader(self: *Parser, reader: *Reader) !Event {
 
     if (self.state == .csi) {
         self.state = .ground;
-        return self.resumeCsi(reader);
+        if (try self.resumeCsi(reader)) |ev| return ev;
     }
     if (self.state == .osc) {
         self.state = .ground;
@@ -103,25 +85,7 @@ pub fn parseReader(self: *Parser, reader: *Reader) !Event {
                     },
                     else => return e,
                 };
-                switch (next) {
-                    0x4E => return .{ .ss2 = try reader.takeByte() },
-                    0x4F => return .{ .ss3 = try reader.takeByte() },
-                    0x50 => try skipUntilST(reader), // DCS
-                    0x58 => try skipUntilST(reader), // SOS
-                    0x5B => return self.parseCsi(reader), // CSI
-                    0x5D => return self.parseOsc(reader), // OSC
-                    0x5E => try skipUntilST(reader), // PM
-                    0x5F => return self.parseApc(reader), // APC
-
-                    0x20...0x2F => {
-                        try self.buf.append(next);
-                        return self.parseEscape(reader); // ESC
-                    },
-                    else => {
-                        try self.buf.append(next);
-                        return .{ .escape = self.buf.items };
-                    },
-                }
+                if (try self.parseEscStart(reader, next)) |ev| return ev;
             },
             // C0 control
             0x00...0x1a,
@@ -136,7 +100,7 @@ pub fn parseReader(self: *Parser, reader: *Reader) !Event {
             0x8f => return .{ .ss3 = try reader.takeByte() }, // SS3
             // 8-bit string introducers.
             0x90, 0x98, 0x9e => try skipUntilST(reader), // DCS / SOS / PM
-            0x9b => return self.parseCsi(reader), // CSI
+            0x9b => if (try self.parseCsi(reader)) |ev| return ev, // CSI
             0x9d => return self.parseOsc(reader), // OSC
             0x9f => return self.parseApc(reader), // APC
             // Remaining C1 controls (including ST 0x9c) have no ground effect.
@@ -258,9 +222,49 @@ inline fn resumeGroundUtf8(self: *Parser, reader: *Reader) !Event {
     return self.parseGroundGreedy(reader);
 }
 
+inline fn parseEscStart(self: *Parser, reader: *Reader, first: u8) !?Event {
+    var next = first;
+    // DEL is ignored inside escape sequences
+    while (next == 0x7f) next = reader.takeByte() catch |e| switch (e) {
+        error.EndOfStream => {
+            self.state = .esc_seen;
+            return error.EndOfStream;
+        },
+        else => return e,
+    };
+    switch (next) {
+        0x4E => return .{ .ss2 = try reader.takeByte() },
+        0x4F => return .{ .ss3 = try reader.takeByte() },
+        0x50 => try skipUntilST(reader), // DCS
+        0x58 => try skipUntilST(reader), // SOS
+        0x5B => return try self.parseCsi(reader), // CSI
+        0x5D => return try self.parseOsc(reader), // OSC
+        0x5E => try skipUntilST(reader), // PM
+        0x5F => return try self.parseApc(reader), // APC
+        // C0 controls execute without ending the escape sequence
+        0x00...0x17, 0x19, 0x1c...0x1f => {
+            self.state = .esc_seen;
+            return .{ .c0 = @fromBackingInt(@intCast(next)) };
+        },
+        // CAN and SUB cancel the escape sequence
+        0x18, 0x1a => return .{ .c0 = @fromBackingInt(@intCast(next)) },
+        // ESC restarts the escape sequence
+        0x1b => self.pending_byte = next,
+        0x20...0x2F => {
+            try self.buf.append(next);
+            return try self.parseEscape(reader);
+        },
+        else => {
+            try self.buf.append(next);
+            return .{ .escape = self.buf.items };
+        },
+    }
+    return null;
+}
+
 /// parse until b >= 0x30
 /// also appends intermediate bytes (0x20-0x2F) to buf so callers can inspect them
-inline fn parseEscape(self: *Parser, reader: *Reader) !Event {
+inline fn parseEscape(self: *Parser, reader: *Reader) !?Event {
     while (true) {
         const b = reader.takeByte() catch |e| switch (e) {
             error.EndOfStream => {
@@ -272,6 +276,16 @@ inline fn parseEscape(self: *Parser, reader: *Reader) !Event {
         };
         switch (b) {
             0x20...0x2F => try self.buf.append(b), // collect intermediates
+            0x7f => {}, // DEL is ignored inside escape sequences
+            0x00...0x17, 0x19, 0x1c...0x1f => {
+                self.state = .escape;
+                return .{ .c0 = @fromBackingInt(@intCast(b)) };
+            },
+            0x18, 0x1a => return .{ .c0 = @fromBackingInt(@intCast(b)) },
+            0x1b => {
+                self.pending_byte = b;
+                return null;
+            },
             else => {
                 try self.buf.append(b);
                 return .{ .escape = self.buf.items };
@@ -359,13 +373,13 @@ inline fn resumeOsc(self: *Parser, reader: *Reader) !Event {
     }
 }
 
-inline fn parseCsi(self: *Parser, reader: *Reader) !Event {
+inline fn parseCsi(self: *Parser, reader: *Reader) !?Event {
     self.csi_intermediate = null;
     self.csi_pm = null;
     return self.resumeCsi(reader);
 }
 
-inline fn resumeCsi(self: *Parser, reader: *Reader) !Event {
+inline fn resumeCsi(self: *Parser, reader: *Reader) !?Event {
     while (true) {
         const b = reader.takeByte() catch |e| switch (e) {
             error.EndOfStream => {
@@ -378,8 +392,20 @@ inline fn resumeCsi(self: *Parser, reader: *Reader) !Event {
             0x20...0x2F => self.csi_intermediate = b,
             0x30...0x3B => try self.buf.append(b),
             0x3C...0x3F => self.csi_pm = b,
-            // Really we should execute C0 controls, but we just ignore them
-            0x40...0xFF => return .{
+            // C0 controls execute without ending the CSI sequence
+            0x00...0x17, 0x19, 0x1c...0x1f => {
+                self.state = .csi;
+                return .{ .c0 = @fromBackingInt(@intCast(b)) };
+            },
+            // CAN and SUB cancel the CSI sequence
+            0x18, 0x1a => return .{ .c0 = @fromBackingInt(@intCast(b)) },
+            // ESC restarts the escape sequence
+            0x1b => {
+                self.pending_byte = b;
+                return null;
+            },
+            0x7f => {}, // DEL is ignored inside CSI sequences
+            0x40...0x7E, 0x80...0xFF => return .{
                 .csi = .{
                     .intermediate = self.csi_intermediate,
                     .private_marker = self.csi_pm,
@@ -387,7 +413,74 @@ inline fn resumeCsi(self: *Parser, reader: *Reader) !Event {
                     .final = b,
                 },
             },
-            else => continue,
         }
     }
+}
+
+fn expectEvents(input: []const u8, expected: []const []const u8) !void {
+    var parser: Parser = .{ .buf = .init(std.testing.allocator) };
+    defer parser.buf.deinit();
+    var reader: Reader = .fixed(input);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(std.testing.allocator);
+    for (expected) |exp| {
+        out.clearRetainingCapacity();
+        switch (try parser.parseReader(&reader)) {
+            .c0 => |c| try out.print(std.testing.allocator, "c0 {x}", .{@backingInt(c)}),
+            .escape => |e| try out.print(std.testing.allocator, "esc {s}", .{e}),
+            .print => |p| try out.print(std.testing.allocator, "print {s}", .{p}),
+            .csi => |c| try out.print(std.testing.allocator, "csi {s}{s} {c}", .{
+                if (c.private_marker) |pm| &[_]u8{ pm, ' ' } else "",
+                c.params,
+                c.final,
+            }),
+            else => |ev| try out.print(std.testing.allocator, "{t}", .{ev}),
+        }
+        try std.testing.expectEqualStrings(exp, out.items);
+    }
+    try std.testing.expectError(error.EndOfStream, parser.parseReader(&reader));
+}
+
+test "C0 control inside an escape sequence executes without ending it" {
+    try expectEvents("\x1b\r7", &.{ "c0 d", "esc 7" });
+    try expectEvents("\x1b(\n0", &.{ "c0 a", "esc (0" });
+}
+
+test "CAN and SUB cancel an escape sequence" {
+    try expectEvents("\x1b\x187", &.{ "c0 18", "print 7" });
+    try expectEvents("\x1b(\x1a0", &.{ "c0 1a", "print 0" });
+}
+
+test "C0 control inside a CSI sequence executes without ending it" {
+    try expectEvents("\x1b[1\r2H", &.{ "c0 d", "csi 12 H" });
+    try expectEvents("\x9b?\x0825h", &.{ "c0 8", "csi ? 25 h" });
+}
+
+test "CAN and SUB cancel a CSI sequence" {
+    try expectEvents("\x1b[12\x18H", &.{ "c0 18", "print H" });
+    try expectEvents("\x1b[12\x1aH", &.{ "c0 1a", "print H" });
+}
+
+test "ESC restarts a CSI sequence" {
+    try expectEvents("\x1b[12\x1b[3m", &.{"csi 3 m"});
+}
+
+test "DEL is ignored inside escape and CSI sequences" {
+    try expectEvents("\x1b\x7f7", &.{"esc 7"});
+    try expectEvents("\x1b(\x7f0", &.{"esc (0"});
+    try expectEvents("\x1b[1\x7f2H", &.{"csi 12 H"});
+}
+
+test "DEL split across reads inside an escape sequence" {
+    var parser: Parser = .{ .buf = .init(std.testing.allocator) };
+    defer parser.buf.deinit();
+    var first: Reader = .fixed("\x1b\x7f");
+    try std.testing.expectError(error.EndOfStream, parser.parseReader(&first));
+    var second: Reader = .fixed("7");
+    try std.testing.expectEqualStrings("7", (try parser.parseReader(&second)).escape);
+}
+
+test "ESC restarts an escape sequence" {
+    try expectEvents("\x1b\x1b7", &.{"esc 7"});
+    try expectEvents("\x1b(\x1b7", &.{"esc 7"});
 }
