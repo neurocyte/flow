@@ -3278,6 +3278,23 @@ const cmds = struct {
         var url: []const u8 = undefined;
         if (!(ctx.args.match(.{tp.extract(&url)}) catch false))
             return error.InvalidOpenUrlArgument;
+        return open_url_with_handler(self, url);
+    }
+    pub const open_url_meta: Meta = .{ .arguments = &.{.string} };
+
+    fn open_url_at_cursor(self: *Self) Result {
+        const editor = get_active_editor() orelse return self.logger.print("no url at cursor", .{});
+        const link, _ = editor.get_file_link_at_cursor(self.allocator, editor.get_primary().cursor) orelse
+            return self.logger.print("no url at cursor", .{});
+        defer link.deinit(self.allocator);
+        switch (link) {
+            .url => |url| return open_url_with_handler(self, url.url),
+            .file, .dir => return self.logger.print("no url at cursor", .{}),
+        }
+    }
+    pub const open_url_at_cursor_meta: Meta = .{ .description = "Open URL at cursor" };
+
+    fn open_url_with_handler(self: *Self, url: []const u8) Result {
         const handler = self.config_.url_handler;
         if (handler.len == 0) return self.logger.print("no url_handler configured", .{});
         var arena_allocator = std.heap.ArenaAllocator.init(self.allocator);
@@ -3297,7 +3314,6 @@ const cmds = struct {
             else => |e_| return e_,
         };
     }
-    pub const open_url_meta: Meta = .{ .arguments = &.{.string} };
 
     pub fn save_as(self: *Self, ctx: Ctx) Result {
         return enter_mini_mode(self, @import("mode/mini/save_as.zig"), ctx);
