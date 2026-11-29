@@ -3282,7 +3282,7 @@ const cmds = struct {
     }
     pub const open_url_meta: Meta = .{ .arguments = &.{.string} };
 
-    fn open_url_at_cursor(self: *Self) Result {
+    pub fn open_url_at_cursor(self: *Self, _: Ctx) Result {
         const editor = get_active_editor() orelse return self.logger.print("no url at cursor", .{});
         const link, _ = editor.get_file_link_at_cursor(self.allocator, editor.get_primary().cursor) orelse
             return self.logger.print("no url at cursor", .{});
