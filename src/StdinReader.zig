@@ -42,10 +42,20 @@ fn detect_windows() ?Input {
         },
         .handle = handle,
     };
-    const console = win32.open(std.unicode.utf8ToUtf16LeStringLiteral("CONIN$")) orelse
-        win32.open(std.unicode.utf8ToUtf16LeStringLiteral("NUL")) orelse return null;
-    _ = win32.SetStdHandle(win32.STD_INPUT_HANDLE, console);
     return input;
+}
+
+pub fn restore_console_input() void {
+    if (builtin.os.tag != .windows) return;
+    const handle = win32.GetStdHandle(win32.STD_INPUT_HANDLE) orelse return;
+    if (handle == std.os.windows.INVALID_HANDLE_VALUE) return;
+    switch (win32.GetFileType(handle)) {
+        win32.FILE_TYPE_PIPE, win32.FILE_TYPE_DISK => {},
+        else => return,
+    }
+    const console = win32.open(std.unicode.utf8ToUtf16LeStringLiteral("CONIN$")) orelse
+        win32.open(std.unicode.utf8ToUtf16LeStringLiteral("NUL")) orelse return;
+    _ = win32.SetStdHandle(win32.STD_INPUT_HANDLE, console);
 }
 
 pub fn spawn(allocator: std.mem.Allocator, ctx: *tp.context, eh: anytype, env: ?tp.env, target: tp.pid_ref, input: Input, create_args: tp.message, script: ?ScriptExecutor.Script, then: ?tp.message) !void {

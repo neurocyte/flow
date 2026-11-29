@@ -119,6 +119,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
             .literal = "Disable :LINE and +LINE syntax",
             .scratch = "Open a scratch (temporary) buffer on start",
             .new_file = "Create a new untitled file on start",
+            .no_stdin = "Ignore data passed on stdin",
             .file_name = "File name of buffer",
             .hidden = "Create the buffer hidden",
             .dark = "Use dark color scheme",
@@ -192,6 +193,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
         literal: bool,
         scratch: bool,
         new_file: bool,
+        no_stdin: bool,
         file_name: ?[]const u8,
         hidden: bool,
         dark: bool,
@@ -461,7 +463,8 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     const connect = if (args.connect) |name|
         if (std.mem.eql(u8, name, "disable")) null else name
     else if (init.environ_map.get("FLOW_SOCKET")) |v| if (v.len > 0) v else null else null;
-    const stdin_input = StdinReader.detect(io);
+    const stdin_input = if (args.no_stdin) null else StdinReader.detect(io);
+    StdinReader.restore_console_input();
     const create_buffer = stdin_input != null or args.new_file or args.scratch or args.file_name != null;
     if (args.language) |s| if (!create_buffer) env.str_set("language", s);
     const connect_path = if (connect) |name| resolve_rc_socket_name(name, &rc_connect_buf) catch |e| {
