@@ -700,6 +700,7 @@ pub fn process_renderer_event(self: *Self, msg: []const u8) Error!void {
             if (self.dispatch_event) |f| f(self.handler_ctx, try self.fmtmsg(.{ "paste_reply", PasteQuery.primary_selection, text }));
         },
         .color_report => {},
+        .xtversion => store_xtversion(text orelse ""),
         .color_scheme => |scheme| {
             if (self.dispatch_event) |f| f(self.handler_ctx, try self.fmtmsg(.{ "color_scheme", scheme }));
         },
@@ -827,13 +828,10 @@ pub fn pixel_mouse(self: *const Self) bool {
 var xtversion_buffer: [128]u8 = undefined;
 var xtversion_len: std.atomic.Value(usize) = .init(0);
 
-fn capture_xtversion(sequence: []const u8) void {
-    const prefix = "\x1bP>|";
-    if (!std.mem.startsWith(u8, sequence, prefix)) return;
-    const end = std.mem.indexOfScalarPos(u8, sequence, prefix.len, 0x1b) orelse return;
-    const text = sequence[prefix.len..@min(end, prefix.len + xtversion_buffer.len)];
-    @memcpy(xtversion_buffer[0..text.len], text);
-    xtversion_len.store(text.len, .release);
+fn store_xtversion(text: []const u8) void {
+    const len = @min(text.len, xtversion_buffer.len);
+    @memcpy(xtversion_buffer[0..len], text[0..len]);
+    xtversion_len.store(len, .release);
 }
 
 pub fn write_runtime_info(self: *Self, writer: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -1150,7 +1148,7 @@ const Loop = struct {
             .key_release => |key_| {
                 if (key_.text) |text_| text = text_;
             },
-            .paste, .paste_primary => |text_| {
+            .paste, .paste_primary, .xtversion => |text_| {
                 text = text_;
                 free_text = true;
             },
@@ -1197,7 +1195,6 @@ const Loop = struct {
                         need_read = true;
                         continue;
                     }
-                    capture_xtversion(buf[0..result.n]);
                     if (result.event) |event| {
                         self.postEvent(event);
                     }
