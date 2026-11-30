@@ -634,3 +634,7 @@ test "legacy: ctrl and ctrl+alt control bytes" {
     try expectLegacy("\x00", .{ .codepoint = ' ', .mods = .{ .ctrl = true } }, false);
     try expectLegacy("\x1f", .{ .codepoint = '/', .mods = .{ .ctrl = true } }, false);
 }
+
+test {
+    _ = @import("win32_key.zig");
+}

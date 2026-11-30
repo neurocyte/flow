@@ -23,6 +23,7 @@ pub const Profile = @import("Profile.zig");
 pub const command_line = @import("command_line");
 const Key = vaxis.Key;
 const key = @import("key.zig");
+const win32_key = @import("win32_key.zig");
 const mouse = @import("mouse.zig");
 
 pub const Event = union(enum) {
@@ -100,6 +101,8 @@ pub const Mode = struct {
     in_band_resize: bool = false,
     /// IRM (SM/RM 4): printed characters shift existing cells right instead of overwriting
     insert: bool = false,
+    /// DECSET 9001: win32-input-mode, keys are sent as INPUT_RECORDs (requested by ConPTY)
+    win32_input: bool = false,
 };
 
 pub const MouseMode = enum {
@@ -1113,7 +1116,7 @@ pub fn promptClick(self: *Terminal, col: u16, row: u16, implicit_line: bool) boo
     };
     const arrow: vaxis.Key = .{ .codepoint = if (steps < 0) vaxis.Key.left else vaxis.Key.right };
     for (0..@abs(steps)) |_| for ([_]key.Event{ .press, .release }) |event|
-        key.encode(pty_writer, arrow, event, self.back_screen.csi_u_flags, self.mode.cursor_keys_app, self.modify_other_keys) catch return false;
+        self.writeKey(pty_writer, arrow, event) catch return false;
     return true;
 }
 
@@ -1141,13 +1144,18 @@ pub fn update(self: *Terminal, event: InputEvent) !void {
 fn encodeKey(self: *Terminal, k: vaxis.Key, event: key.Event) !void {
     const pty_writer = self.get_pty_writer();
     defer pty_writer.flush() catch {};
-    try key.encode(pty_writer, k, event, self.back_screen.csi_u_flags, self.mode.cursor_keys_app, self.modify_other_keys);
+    try self.writeKey(pty_writer, k, event);
 }
 
-/// True when the running application has enabled the kitty keyboard "report all
-/// keys as escape codes" mode, in which it wants every key event.
+fn writeKey(self: *Terminal, writer: *std.Io.Writer, k: vaxis.Key, event: key.Event) !void {
+    if (self.mode.win32_input) return win32_key.encode(writer, k, event);
+    try key.encode(writer, k, event, self.back_screen.csi_u_flags, self.mode.cursor_keys_app, self.modify_other_keys);
+}
+
+/// True when the running application wants every key event, modifier keys included:
+/// kitty keyboard "report all keys as escape codes" or win32-input-mode.
 pub fn wantsAllKeys(self: *const Terminal) bool {
-    return self.back_screen.csi_u_flags.report_all_as_ctl_seqs;
+    return self.mode.win32_input or self.back_screen.csi_u_flags.report_all_as_ctl_seqs;
 }
 
 /// POSIX only: returns the pty master fd for use by the pty actor read loop.
@@ -2239,6 +2247,7 @@ pub fn queryMode(self: *Terminal, mode: u16, private: bool) ModeState {
         2026 => modeState(self.mode.sync),
         2031 => modeState(self.mode.color_scheme_updates),
         2048 => modeState(self.mode.in_band_resize),
+        9001 => modeState(self.mode.win32_input),
         1005, 1015 => .permanently_reset,
         else => .not_recognized,
     };
@@ -2295,6 +2304,7 @@ pub fn setMode(self: *Terminal, mode: u16, private: bool, val: bool) void {
             }
         },
         2004 => self.mode.bracketed_paste = val,
+        9001 => self.mode.win32_input = val,
         2026 => {
             self.mode.sync = val;
             if (val) self.sync_deadline_ms = root.get_now().toMilliseconds() + sync_timeout_ms;
