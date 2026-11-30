@@ -1287,6 +1287,12 @@ const BindingSet = struct {
         return false;
     }
 
+    fn single_codepoint(text: []const u8) ?input.Key {
+        const len = std.unicode.utf8ByteSequenceLength(text[0]) catch return null;
+        if (len != text.len) return null;
+        return std.unicode.utf8Decode(text) catch null;
+    }
+
     //register a key press and try to match it with a binding
     fn process_key_event(self: *const @This(), key_event_: KeyEvent) !?*Binding {
         var key_event = key_event_;
@@ -1308,8 +1314,10 @@ const BindingSet = struct {
             else => switch (mode_flag) {
                 .ignore_alt_text_modifiers => if (text.len == 0 or std.mem.eql(u8, text, codepoint))
                     key_event.modifiers
-                else
-                    key_event.modifiers & ~input.mod.alt,
+                else blk: {
+                    if (single_codepoint(text)) |cp| key_event.key = cp;
+                    break :blk key_event.modifiers & ~input.mod.alt;
+                },
                 .normal => key_event.modifiers,
             },
         };
@@ -1785,6 +1793,36 @@ fn feed(bs: *const BindingSet, keys: []const u8) !?[]const u8 {
         }
     }
     return last;
+}
+
+test "ignore_alt_text_modifiers matches the layout text" {
+    var bs = try test_bindings(
+        \\  "normal": { "syntax": "flow", "on_match_failure": "ignore", "press": [
+        \\    ["(", "paren"], ["{", "brace"], ["[", "bracket"], ["8", "eight"],
+        \\    ["alt+X", "alt_x"], ["alt+!", "alt_bang"]
+        \\  ]}
+    );
+    reset_global_bindings_for_test();
+    defer reset_global_bindings_for_test();
+    const previous_mode = mode_flag;
+    defer mode_flag = previous_mode;
+    mode_flag = .ignore_alt_text_modifiers;
+
+    const Case = struct { event: KeyEvent, command: []const u8, egc: []const u8 };
+    const cases = [_]Case{
+        .{ .event = KeyEvent.from_message(1, '8', '(', "{", input.mod.alt | input.mod.shift), .command = "brace", .egc = "{" },
+        .{ .event = KeyEvent.from_message(1, '8', '8', "[", input.mod.alt), .command = "bracket", .egc = "[" },
+        .{ .event = KeyEvent.from_message(1, '8', '(', "(", input.mod.shift), .command = "paren", .egc = "(" },
+        .{ .event = KeyEvent.from_message(1, '8', '8', "8", 0), .command = "eight", .egc = "8" },
+        .{ .event = KeyEvent.from_message(1, 'x', 'X', "X", input.mod.alt | input.mod.shift), .command = "alt_x", .egc = "" },
+        .{ .event = KeyEvent.from_message(1, '1', '!', "", input.mod.alt | input.mod.shift), .command = "alt_bang", .egc = "" },
+    };
+    for (cases) |case| {
+        reset_global_bindings_for_test();
+        const binding = try bs.process_key_event(case.event);
+        try std.testing.expectEqualStrings(case.command, binding.?.commands[0].command);
+        try std.testing.expectEqualStrings(case.egc, globals.current_sequence_egc.items);
+    }
 }
 
 test "global keybind fires when the mode has no match" {
