@@ -13,6 +13,7 @@ const builtin = @import("builtin");
 const file_link = @import("file_link");
 const shell = @import("shell");
 const Buffer = @import("Buffer");
+const program_resume = @import("program_resume");
 
 pub const renderer = @import("renderer");
 const crash = @import("crash");
@@ -108,6 +109,9 @@ idle_frame_count: usize = 0,
 unrendered_input_events_count: usize = 0,
 init_timer: ?tp.timeout,
 sigwinch_signal: ?tp.signal = null,
+sighup_signal: ?tp.signal = null,
+sigterm_signal: ?tp.signal = null,
+signal_exit: bool = false,
 no_sleep: bool = false,
 final_exit: []const u8 = "normal",
 render_pending: bool = false,
@@ -379,6 +383,7 @@ fn init(allocator: Allocator) InitError!*Self {
         },
         else => {
             try self.listen_sigwinch();
+            try self.listen_shutdown_signals();
         },
     }
     self.mainview_ = try MainView.create(allocator);
@@ -537,7 +542,11 @@ fn deinit(self: *Self) void {
     if (self.frame_clock_running)
         self.frame_clock.stop() catch {};
     if (self.sigwinch_signal) |sig| sig.deinit();
+    if (self.sighup_signal) |sig| sig.deinit();
+    if (self.sigterm_signal) |sig| sig.deinit();
     self.frame_clock.deinit();
+    if (!self.signal_exit and std.mem.eql(u8, self.final_exit, "normal"))
+        self.clear_program_resume();
     self.rdr_.stop();
     self.rdr_.deinit();
     if (self.render_pid) |*p| p.deinit();
@@ -578,6 +587,22 @@ fn listen_input_log(_: *Self, _: tp.pid_ref, m: tp.message) tp.result {
 fn listen_sigwinch(self: *Self) error{ThespianSignalInitFailed}!void {
     if (self.sigwinch_signal) |old| old.deinit();
     self.sigwinch_signal = try tp.signal.init(@backingInt(std.posix.SIG.WINCH), tp.message.fmt(.{"sigwinch"}));
+}
+
+fn listen_shutdown_signals(self: *Self) error{ThespianSignalInitFailed}!void {
+    if (self.sighup_signal) |old| old.deinit();
+    self.sighup_signal = try tp.signal.init(@backingInt(std.posix.SIG.HUP), tp.message.fmt(.{"sighup"}));
+    if (self.sigterm_signal) |old| old.deinit();
+    self.sigterm_signal = try tp.signal.init(@backingInt(std.posix.SIG.TERM), tp.message.fmt(.{"sigterm"}));
+}
+
+fn clear_program_resume(self: *Self) void {
+    const token = root.get_init().environ_map.get("OSC7577_TOKEN") orelse return;
+    if (token.len == 0) return;
+    const timestamp_sec = program_resume.next_timestamp_sec(root.get_now().toSeconds());
+    const sequence = (program_resume.format_clear(self.allocator, token, root.get_pid(), timestamp_sec) catch return) orelse return;
+    defer self.allocator.free(sequence);
+    self.rdr_.write_raw_osc(sequence);
 }
 
 fn handle_input_idle(self: *Self) void {
@@ -774,6 +799,16 @@ fn receive_safe(self: *Self, from: tp.pid_ref, m: tp.message) !void {
         if (try m.match(.{"sigwinch"})) {
             try self.listen_sigwinch();
             self.rdr_.sigwinch() catch |e| return self.logger.err("query_resize", e);
+            return;
+        };
+
+    if (builtin.os.tag != .windows)
+        if (try m.match(.{"sighup"}) or try m.match(.{"sigterm"})) {
+            if (self.signal_exit) return;
+            self.signal_exit = true;
+            if (mainview()) |mv| mv.write_restore_info() catch {};
+            config_watcher.shutdown();
+            project_manager.shutdown();
             return;
         };
 

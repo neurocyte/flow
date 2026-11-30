@@ -888,6 +888,13 @@ pub fn set_terminal_working_directory(self: *Self, absolute_path: []const u8) vo
     self.vx.setTerminalWorkingDirectory(self.tty.writer(), absolute_path, hostname) catch {};
 }
 
+pub fn write_raw_osc(self: *Self, sequence: []const u8) void {
+    if (crash.crash_in_progress()) return;
+    const writer = self.tty.writer();
+    writer.writeAll(sequence) catch return;
+    writer.flush() catch {};
+}
+
 pub fn copy_to_system_clipboard(self: *Self, text: []const u8) void {
     var writer = self.tty.writer();
     self.vx.copyToSystemClipboard(writer, text, self.allocator) catch |e| log.logger(log_name).err("copy_to_system_clipboard", e);

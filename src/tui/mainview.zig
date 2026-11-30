@@ -17,6 +17,7 @@ const lsp_config = @import("lsp_config");
 const builtin = @import("builtin");
 const conpty_downloader = @import("conpty_download.zig");
 const build_options = @import("build_options");
+const program_resume = @import("program_resume");
 
 const Plane = @import("renderer").Plane;
 const Layer = @import("renderer").Layer;
@@ -900,6 +901,7 @@ const cmds = struct {
     pub fn open_project_cwd(self: *Self, _: Ctx) Result {
         if (try self.open_project(".")) |state|
             try self.restore_state(state, root.get_now());
+        self.report_program_resume();
         if (self.top_bar) |bar| _ = try bar.msg(.{ "PRJ", "open" });
         if (self.bottom_bar) |bar| _ = try bar.msg(.{ "PRJ", "open" });
     }
@@ -913,6 +915,7 @@ const cmds = struct {
             try self.restore_state(state, root.get_now());
         const project = tp.env.get().str("project");
         tui.rdr().set_terminal_working_directory(project);
+        self.report_program_resume();
         if (self.top_bar) |bar| _ = try bar.msg(.{ "PRJ", "open" });
         if (self.bottom_bar) |bar| _ = try bar.msg(.{ "PRJ", "open" });
     }
@@ -988,6 +991,7 @@ const cmds = struct {
 
         const project = tp.env.get().str("project");
         tui.rdr().set_terminal_working_directory(project);
+        self.report_program_resume();
         if (project_state) |state| {
             logger.print("restoring {d} bytes of project state for: {s}", .{ state.len, project });
             try self.restore_state(state, root.get_now());
@@ -4485,6 +4489,24 @@ pub fn write_restore_info(self: *Self) WriteStateError!void {
     const file_name = root.get_session_file_name(self.allocator, project) catch return;
     defer self.allocator.free(file_name);
     self.write_session_file(file_name) catch {};
+    self.report_program_resume();
+}
+
+fn report_program_resume(self: *Self) void {
+    const token = root.get_init().environ_map.get("OSC7577_TOKEN") orelse return;
+    if (token.len == 0) return;
+    const project = tp.env.get().str("project");
+    if (project.len == 0) return;
+    const session_file = root.get_session_file_name(self.allocator, project) catch return;
+    defer self.allocator.free(session_file);
+    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const exe_len = std.process.executablePath(root.get_io(), &exe_buf) catch return;
+    const exe_path = exe_buf[0..exe_len];
+    const argv = [_][]const u8{ exe_path, "--restore-session-file", session_file };
+    const timestamp_sec = program_resume.next_timestamp_sec(root.get_now().toSeconds());
+    const sequence = (program_resume.format_report(self.allocator, token, root.get_pid(), timestamp_sec, &argv, project) catch return) orelse return;
+    defer self.allocator.free(sequence);
+    tui.rdr().write_raw_osc(sequence);
 }
 
 fn write_session_file(self: *Self, file_name: []const u8) !void {
@@ -4594,6 +4616,7 @@ fn extract_state(self: *Self, iter: *[]const u8, mode: enum { no_project, with_p
         .with_project => {
             _ = try project_manager.open(project_dir);
             tui.rdr().set_terminal_working_directory(project_dir);
+            self.report_program_resume();
             if (self.top_bar) |bar| _ = try bar.msg(.{ "PRJ", "open" });
             if (self.bottom_bar) |bar| _ = try bar.msg(.{ "PRJ", "open" });
         },

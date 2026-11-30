@@ -61,11 +61,13 @@ pub fn execute_pipe(allocator: std.mem.Allocator, argv: tp.message, handlers: Ha
 
 pub fn child_env(allocator: std.mem.Allocator) error{OutOfMemory}!?std.process.Environ.Map {
     const rc_socket = tp.env.get().str("rc-socket");
-    if (rc_socket.len == 0) return null;
+    const has_osc7577_token = root.get_init().environ_map.get("OSC7577_TOKEN") != null;
+    if (rc_socket.len == 0 and !has_osc7577_token) return null;
     var env = try root.get_init().environ_map.clone(allocator);
     errdefer env.deinit();
-    try env.put("FLOW_SOCKET", rc_socket);
+    if (rc_socket.len > 0) try env.put("FLOW_SOCKET", rc_socket);
     _ = env.swapRemove("FLOW_TERMINAL");
+    _ = env.swapRemove("OSC7577_TOKEN");
     return env;
 }
 

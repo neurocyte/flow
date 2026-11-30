@@ -529,6 +529,7 @@ pub fn prepare_cmd(allocator: std.mem.Allocator, ctx: command.Context, profile_o
 } {
     var env = try root.get_init().environ_map.clone(allocator);
     errdefer env.deinit();
+    _ = env.swapRemove("OSC7577_TOKEN");
     try env.put("TERM", tui.config().terminal_TERM);
     try env.put("COLORTERM", "truecolor");
     const rc_socket = tp.env.get().str("rc-socket");
