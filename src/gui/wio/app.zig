@@ -584,8 +584,9 @@ fn convertCell(
     // Decode first codepoint from the grapheme cluster.
     const g = vc.char.grapheme;
     cp.* = if (g.len > 0) blk: {
-        const seq_len = std.unicode.utf8ByteSequenceLength(g[0]) catch break :blk ' ';
-        break :blk std.unicode.utf8Decode(g[0..@min(seq_len, g.len)]) catch ' ';
+        const seq_len = std.unicode.utf8ByteSequenceLength(g[0]) catch break :blk std.unicode.replacement_character;
+        if (g.len < seq_len) break :blk std.unicode.replacement_character;
+        break :blk std.unicode.utf8Decode(g[0..seq_len]) catch std.unicode.replacement_character;
     } else ' ';
     wt.* = vc.char.width;
     em.* = graphemeEmojiPresentation(g);
