@@ -351,6 +351,7 @@ pub const KeybindUi = enum { tui, gui };
 pub const KeybindMode = enum {
     normal,
     ignore_alt_text_modifiers,
+    ignore_alt_text_modifiers_ghostty,
 };
 
 pub const DropdownKeybindMode = enum {

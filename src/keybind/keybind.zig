@@ -1293,6 +1293,14 @@ const BindingSet = struct {
         return std.unicode.utf8Decode(text) catch null;
     }
 
+    fn is_unmodified_text(key_event: KeyEvent, text: []const u8) bool {
+        const cp = single_codepoint(text) orelse return false;
+        const base = key_event.key_unshifted;
+        if (base < 128 and cp < 128 and std.ascii.isAlphabetic(@intCast(base)))
+            return std.ascii.toLower(@intCast(cp)) == base;
+        return cp == base;
+    }
+
     //register a key press and try to match it with a binding
     fn process_key_event(self: *const @This(), key_event_: KeyEvent) !?*Binding {
         var key_event = key_event_;
@@ -1312,7 +1320,11 @@ const BindingSet = struct {
             input.key.left_super, input.key.right_super => 0,
             input.key.iso_level_3_shift, input.key.iso_level_5_shift => 0,
             else => switch (mode_flag) {
-                .ignore_alt_text_modifiers => if (text.len == 0 or std.mem.eql(u8, text, codepoint))
+                .ignore_alt_text_modifiers, .ignore_alt_text_modifiers_ghostty => |m| if (text.len == 0 or switch (m) {
+                    .ignore_alt_text_modifiers => std.mem.eql(u8, text, codepoint),
+                    .ignore_alt_text_modifiers_ghostty => is_unmodified_text(key_event, text),
+                    else => unreachable,
+                })
                     key_event.modifiers
                 else blk: {
                     if (single_codepoint(text)) |cp| key_event.key = cp;
@@ -1821,6 +1833,47 @@ test "ignore_alt_text_modifiers matches the layout text" {
         reset_global_bindings_for_test();
         const binding = try bs.process_key_event(case.event);
         try std.testing.expectEqualStrings(case.command, binding.?.commands[0].command);
+        try std.testing.expectEqualStrings(case.egc, globals.current_sequence_egc.items);
+    }
+}
+
+test "ignore_alt_text_modifiers_ghostty matches the layout text" {
+    var bs = try test_bindings(
+        \\  "normal": { "syntax": "flow", "on_match_failure": "ignore", "press": [
+        \\    ["(", "paren"], ["{", "brace"], ["[", "bracket"], ["!", "bang"], ["8", "eight"],
+        \\    ["alt+x", "alt_x"], ["alt+X", "alt_X"], ["alt+!", "alt_bang"]
+        \\  ]}
+    );
+    reset_global_bindings_for_test();
+    defer reset_global_bindings_for_test();
+    const previous_mode = mode_flag;
+    defer mode_flag = previous_mode;
+    mode_flag = .ignore_alt_text_modifiers_ghostty;
+
+    const Case = struct { event: KeyEvent, command: ?[]const u8, egc: []const u8 };
+    const cases = [_]Case{
+        .{ .event = KeyEvent.from_message(1, '8', '{', "{", input.mod.alt | input.mod.shift), .command = "brace", .egc = "{" },
+        .{ .event = KeyEvent.from_message(1, '8', '(', "{", input.mod.alt | input.mod.shift), .command = "brace", .egc = "{" },
+        .{ .event = KeyEvent.from_message(1, '8', '8', "[", input.mod.alt), .command = "bracket", .egc = "[" },
+        .{ .event = KeyEvent.from_message(1, '8', '(', "(", input.mod.shift), .command = "paren", .egc = "(" },
+        .{ .event = KeyEvent.from_message(1, '8', '8', "8", 0), .command = "eight", .egc = "8" },
+        .{ .event = KeyEvent.from_message(1, 'x', 'x', "x", input.mod.alt), .command = "alt_x", .egc = "" },
+        .{ .event = KeyEvent.from_message(1, 'x', 'X', "X", input.mod.alt | input.mod.shift), .command = "alt_X", .egc = "" },
+        // caps lock keeps alt, but alt+x does not match caps lock in any mode
+        .{ .event = KeyEvent.from_message(1, 'x', 'x', "X", input.mod.alt | input.mod.caps_lock), .command = null, .egc = "" },
+        // caps lock and shift together give lowercase text on Linux and Windows
+        .{ .event = KeyEvent.from_message(1, 'x', 'X', "x", input.mod.alt | input.mod.shift | input.mod.caps_lock), .command = "alt_X", .egc = "" },
+        .{ .event = KeyEvent.from_message(1, '1', '!', "", input.mod.alt | input.mod.shift), .command = "alt_bang", .egc = "" },
+        // the cost of this mode: alt+shift symbols with text are typed, not bound
+        .{ .event = KeyEvent.from_message(1, '1', '!', "!", input.mod.alt | input.mod.shift), .command = "bang", .egc = "!" },
+    };
+    for (cases) |case| {
+        reset_global_bindings_for_test();
+        const binding = try bs.process_key_event(case.event);
+        if (case.command) |expected|
+            try std.testing.expectEqualStrings(expected, binding.?.commands[0].command)
+        else
+            try std.testing.expect(binding == null);
         try std.testing.expectEqualStrings(case.egc, globals.current_sequence_egc.items);
     }
 }
