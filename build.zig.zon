@@ -43,8 +43,8 @@
             .lazy = true,
         },
         .wio = .{
-            .url = "git+https://github.com/neurocyte/wio?ref=master#97167bf8e027affee48ea4eaf5c4846a26cd5ffb",
-            .hash = "wio-0.0.0-8xHrr2zdCAD7kJ_TFoQfBOlk6MVjEqDVh1XQCbfgQYId",
+            .url = "git+https://github.com/neurocyte/wio?ref=master#e1d31a7bf0352dccbecfe8be525507cc1e691c60",
+            .hash = "wio-0.0.0-8xHrr8DdCAAk4z7XEp4F6SP4zoCrtVuD59ZxkiGLB3cp",
             .lazy = true,
         },
         .wio_unix_headers = .{
