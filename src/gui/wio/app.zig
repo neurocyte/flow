@@ -1351,6 +1351,7 @@ fn wioLoop() void {
         .eventFn = wioEventFn,
     }) catch |e| {
         log.err("wio.init failed: {s}", .{@errorName(e)});
+        if (render_pid) |*rp| rp.send(.{"shutdown"}) catch {};
         tui_pid.send(.{"quit"}) catch {};
         return;
     };
@@ -1367,6 +1368,7 @@ fn wioLoop() void {
         .transparent = window_transparency,
     }) catch |e| {
         log.err("wio.Window.create failed: {s}", .{@errorName(e)});
+        if (render_pid) |*rp| rp.send(.{"shutdown"}) catch {};
         tui_pid.send(.{"quit"}) catch {};
         return;
     };
