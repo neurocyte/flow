@@ -1300,6 +1300,30 @@ pub fn build_exe(
         break :blk b.addRunArtifact(tests);
     };
 
+    const terminal_test_run_cmd = blk: {
+        const tests = b.addTest(.{
+            .name = "test-terminal",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/terminal/Terminal.zig"),
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+                .imports = &.{
+                    .{ .name = "config", .module = config_mod },
+                    .{ .name = "vaxis", .module = vaxis_mod },
+                    .{ .name = "DoubleMappedRingBuffer", .module = double_mapped_ring_buffer_mod },
+                    .{ .name = "cbor", .module = cbor_mod },
+                    .{ .name = "xterm", .module = xterm_mod },
+                    .{ .name = "soft_root", .module = soft_root_mod },
+                    .{ .name = "command_line", .module = command_line_mod },
+                },
+            }),
+            .filters = test_filters,
+        });
+        if (install_tests) b.installArtifact(tests);
+        break :blk b.addRunArtifact(tests);
+    };
+
     const terminal_line_store_test_run_cmd = blk: {
         const tests = b.addTest(.{
             .name = "test-terminal_line_store",
@@ -1851,6 +1875,7 @@ pub fn build_exe(
     test_step.dependOn(&glyph_constraint_test_run_cmd.step);
     test_step.dependOn(&glyph_atlas_test_run_cmd.step);
     test_step.dependOn(&terminal_screen_test_run_cmd.step);
+    test_step.dependOn(&terminal_test_run_cmd.step);
     test_step.dependOn(&terminal_line_store_test_run_cmd.step);
     test_step.dependOn(&terminal_key_test_run_cmd.step);
     test_step.dependOn(&terminal_parser_test_run_cmd.step);

@@ -958,7 +958,16 @@ fn begin_selection(self: *Self, mode: SelectionMode, anchor: Position, span: Sel
     self.selecting = true;
     self.selection_dropped = self.vt.vt.droppedRows();
     self.selection_gen = self.vt.vt.selectionGen();
+    self.watch_selection();
     tui.need_render(@src());
+}
+
+fn watch_selection(self: *Self) void {
+    const sel = (self.selection orelse return self.vt.vt.watchSelection(null)).ordered();
+    self.vt.vt.watchSelection(.{
+        .first = sel.start.row + self.selection_dropped,
+        .last = sel.end.row + self.selection_dropped,
+    });
 }
 
 fn next_click(self: *Self, coord: MouseEvent.Coord) u8 {
@@ -1050,6 +1059,7 @@ fn selection_extend(self: *Self, coord: MouseEvent.Coord) void {
         .word => union_range(self.word_range(self.selection_anchor), self.word_range(cur)),
         .line => union_range(self.line_range(self.selection_anchor), self.line_range(cur)),
     };
+    self.watch_selection();
     tui.need_render(@src());
 }
 
@@ -1065,6 +1075,7 @@ fn selection_finish(self: *Self) void {
     if (self.selection_mode == .char) if (self.selection) |sel| {
         if (sel.begin.row == sel.end.row and sel.begin.col == sel.end.col) {
             self.selection = null;
+            self.watch_selection();
             tui.need_render(@src());
         }
     };
@@ -1087,6 +1098,7 @@ fn clear_selection(self: *Self) void {
     if (self.selection != null or self.selecting) {
         self.selection = null;
         self.selecting = false;
+        self.watch_selection();
         tui.need_render(@src());
     }
 }

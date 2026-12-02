@@ -175,6 +175,8 @@ history_rows: std.atomic.Value(usize) = .init(0),
 want_top_rows: std.atomic.Value(u8) = .init(0),
 /// bumped when a selection over the back screen content is no longer valid
 selection_gen: std.atomic.Value(usize) = .init(0),
+/// rows of the selection, counted with dropped rows. Protected by back_mutex.
+selection_watch: ?RowRange = null,
 cold_view: ?ColdView = null,
 back_mutex: std.Io.Mutex = .init,
 // dirty is protected by back_mutex. Only access this field when you hold that mutex
@@ -674,6 +676,34 @@ pub fn selectionGen(self: *const Terminal) usize {
 
 fn invalidateSelection(self: *Terminal) void {
     _ = self.selection_gen.fetchAdd(1, .release);
+}
+
+pub const RowRange = struct { first: usize, last: usize };
+
+pub fn watchSelection(self: *Terminal, range: ?RowRange) void {
+    self.back_mutex.lockUncancelable(self.io);
+    defer self.back_mutex.unlock(self.io);
+    self.selection_watch = range;
+}
+
+fn invalidateSelectionRows(self: *Terminal, first: usize, last: usize) void {
+    const watch = self.selection_watch orelse return;
+    const top = self.rowNumber(self.back_screen.visible_top) + self.droppedRows();
+    if (top + first <= watch.last and top + last >= watch.first) {
+        self.selection_watch = null;
+        self.invalidateSelection();
+    }
+}
+
+fn invalidateSelectionCursorRow(self: *Terminal) void {
+    const row = self.back_screen.cursor.row;
+    self.invalidateSelectionRows(row, row);
+}
+
+fn invalidateSelectionLinesBelowCursor(self: *Terminal) void {
+    const back = self.back_screen;
+    if (!back.withinScrollingRegion()) return;
+    self.invalidateSelectionRows(back.cursor.row, back.scrolling_region.bottom);
 }
 
 pub fn droppedRows(self: *const Terminal) usize {
@@ -1355,6 +1385,7 @@ pub fn processOutput(self: *Terminal, parser: *Parser, data: []const u8, context
                         var iter = seq.iterator(u16);
                         const n = iter.next() orelse 1;
                         try self.back_screen.insertCharacters(n);
+                        self.invalidateSelectionCursorRow();
                     },
                     // Cursor up
                     'A', 'k' => {
@@ -1433,8 +1464,14 @@ pub fn processOutput(self: *Terminal, parser: *Parser, data: []const u8, context
                         var iter = seq.iterator(u16);
                         const kind = iter.next() orelse 0;
                         switch (kind) {
-                            0 => self.back_screen.eraseBelow(),
-                            1 => self.back_screen.eraseAbove(),
+                            0 => {
+                                self.back_screen.eraseBelow();
+                                self.invalidateSelectionRows(self.back_screen.cursor.row, self.back_screen.height -| 1);
+                            },
+                            1 => {
+                                self.back_screen.eraseAbove();
+                                self.invalidateSelectionRows(0, self.back_screen.cursor.row);
+                            },
                             2 => {
                                 self.back_screen.eraseAll();
                                 self.invalidateSelection();
@@ -1454,24 +1491,28 @@ pub fn processOutput(self: *Terminal, parser: *Parser, data: []const u8, context
                             2 => self.back_screen.eraseLine(),
                             else => continue,
                         }
+                        self.invalidateSelectionCursorRow();
                     },
                     // Insert Lines
                     'L' => {
                         var iter = seq.iterator(u16);
                         const n = iter.next() orelse 1;
                         try self.back_screen.insertLine(n);
+                        self.invalidateSelectionLinesBelowCursor();
                     },
                     // Delete Lines
                     'M' => {
                         var iter = seq.iterator(u16);
                         const n = iter.next() orelse 1;
                         try self.back_screen.deleteLine(n);
+                        self.invalidateSelectionLinesBelowCursor();
                     },
                     // Delete Character
                     'P' => {
                         var iter = seq.iterator(u16);
                         const n = iter.next() orelse 1;
                         try self.back_screen.deleteCharacters(n);
+                        self.invalidateSelectionCursorRow();
                     },
                     // Scroll Up
                     'S' => {
@@ -1511,6 +1552,7 @@ pub fn processOutput(self: *Terminal, parser: *Parser, data: []const u8, context
                         var iter = seq.iterator(u16);
                         const n = iter.next() orelse 1;
                         self.back_screen.eraseCharacters(@max(n, 1));
+                        self.invalidateSelectionCursorRow();
                     },
                     'Z' => {
                         var iter = seq.iterator(u16);
@@ -2759,4 +2801,99 @@ fn decSpecialChar(c: u8) []const u8 {
         '~' => "·", // 0x7e middle dot
         else => &[_]u8{c},
     };
+}
+
+const TestTerminal = struct {
+    term: Terminal,
+    parser: Parser,
+    env: std.process.Environ.Map,
+    write_buf: [256]u8,
+
+    fn init(self: *TestTerminal, rows: u16) !void {
+        const alloc = std.testing.allocator;
+        self.env = .init(alloc);
+        self.parser = .{ .buf = .init(alloc) };
+        self.term = try Terminal.init(std.testing.io, alloc, &.{"true"}, &self.env, .{
+            .winsize = .{ .rows = rows, .cols = 10, .x_pixel = 0, .y_pixel = 0 },
+        }, &self.write_buf);
+        self.term.back_screen = &self.term.back_screen_pri;
+    }
+
+    fn deinit(self: *TestTerminal) void {
+        self.term.deinit();
+        self.parser.buf.deinit();
+        self.env.deinit();
+    }
+
+    fn feed(self: *TestTerminal, data: []const u8) !void {
+        _ = try self.term.processOutput(&self.parser, data, @ptrCast(&self.term), ignoreTerminalEvent, false);
+    }
+
+    fn invalidates(self: *TestTerminal, watch: RowRange, data: []const u8) !bool {
+        self.term.watchSelection(watch);
+        const gen = self.term.selectionGen();
+        try self.feed(data);
+        return self.term.selectionGen() != gen;
+    }
+};
+
+test "erase operations invalidate only a selection they overlap" {
+    var t: TestTerminal = undefined;
+    try t.init(5);
+    defer t.deinit();
+    const row2: RowRange = .{ .first = 2, .last = 2 };
+    const cases = [_]struct { []const u8, bool }{
+        .{ "\x1b[1;1H\x1b[K", false },
+        .{ "\x1b[3;5H\x1b[K", true },
+        .{ "\x1b[3;5H\x1b[1K", true },
+        .{ "\x1b[3;5H\x1b[2K", true },
+        .{ "\x1b[2;1H\x1b[X", false },
+        .{ "\x1b[3;1H\x1b[X", true },
+        .{ "\x1b[3;1H\x1b[@", true },
+        .{ "\x1b[3;1H\x1b[P", true },
+        .{ "\x1b[4;1H\x1b[J", false },
+        .{ "\x1b[3;1H\x1b[J", true },
+        .{ "\x1b[2;1H\x1b[J", true },
+        .{ "\x1b[2;1H\x1b[1J", false },
+        .{ "\x1b[3;1H\x1b[1J", true },
+        .{ "\x1b[1;1H\x1b[L", true },
+        .{ "\x1b[4;1H\x1b[L", false },
+        .{ "\x1b[2;1H\x1b[M", true },
+        .{ "\x1b[4;1H\x1b[M", false },
+        .{ "\x1b[1;2r\x1b[1;1H\x1b[L\x1b[r", false },
+        .{ "\x1b[2J", true },
+    };
+    for (cases) |case| {
+        const seq, const expected = case;
+        std.testing.expectEqual(expected, try t.invalidates(row2, seq)) catch |e| {
+            std.debug.print("sequence: {f}\n", .{std.ascii.hexEscape(seq, .lower)});
+            return e;
+        };
+    }
+}
+
+test "an invalidated selection stops watching" {
+    var t: TestTerminal = undefined;
+    try t.init(5);
+    defer t.deinit();
+    try std.testing.expect(try t.invalidates(.{ .first = 0, .last = 4 }, "\x1b[K"));
+    try std.testing.expectEqual(null, t.term.selection_watch);
+}
+
+test "erases on the screen do not invalidate a selection in the history" {
+    var t: TestTerminal = undefined;
+    try t.init(5);
+    defer t.deinit();
+    try t.feed("1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8");
+    try std.testing.expect(!try t.invalidates(.{ .first = 1, .last = 1 }, "\x1b[1;1H\x1b[J"));
+    try std.testing.expect(try t.invalidates(.{ .first = 3, .last = 3 }, "\x1b[1;1H\x1b[K"));
+}
+
+test "RIS invalidates the selection" {
+    var t: TestTerminal = undefined;
+    try t.init(5);
+    defer t.deinit();
+    const gen = t.term.selectionGen();
+    try t.feed("\x1bc");
+    try std.testing.expect(t.term.selectionGen() != gen);
 }
