@@ -1,4 +1,5 @@
-const Allocator = @import("std").mem.Allocator;
+const std = @import("std");
+const Allocator = std.mem.Allocator;
 
 const Buffer = @import("Buffer");
 const color = @import("color");
@@ -22,7 +23,7 @@ pub const name = @typeName(Self);
 plane: Plane,
 editor: *ed.Editor,
 theme: ?*const Widget.Theme = null,
-last_node: usize = 0,
+last_node: ?syntax.Node = null,
 panel_input: PanelInput,
 
 const Self = @This();
@@ -90,8 +91,10 @@ fn inspect_location(self: *Self, row: usize, col: usize) void {
     const syn = self.editor.syntax orelse return;
     const root = (self.editor.buffer orelse return).root;
     const col_pos = root.get_line_width_to_pos(row, col, self.editor.metrics) catch return;
-    if (!syn.highlights_at_point(self, dump_highlight, syntax_validator.Validator(*Self), .{ .row = @intCast(row), .column = @intCast(col_pos) }))
-        self.ast_at_point(syn, row, col_pos, root);
+    const point: syntax.Point = .{ .row = @intCast(row), .column = @intCast(col_pos) };
+    const depth = tui.config().syntax_injection_depth;
+    if (!syn.highlights_at_point(self, dump_highlight, syntax_validator.Validator(*Self), point, depth))
+        self.dump_ast_node(syn.node_at_point(point, depth) catch return);
 }
 
 fn get_buffer_text(self: *Self, buf: []u8, sel: Buffer.Selection) ?[]const u8 {
@@ -99,34 +102,14 @@ fn get_buffer_text(self: *Self, buf: []u8, sel: Buffer.Selection) ?[]const u8 {
     return root.get_range(sel, buf, null, null, self.plane.metrics(self.editor.tab_width)) catch return null;
 }
 
-fn ast_at_point(self: *Self, syn: anytype, row: usize, col_pos: usize, root: Buffer.Root) void {
-    const node = syn.node_at_point_range(.{
-        .start_point = .{
-            .row = @intCast(row),
-            .column = @intCast(col_pos),
-        },
-        .end_point = .{
-            .row = @intCast(row),
-            .column = @intCast(col_pos),
-        },
-        .start_byte = 0,
-        .end_byte = 0,
-    }) catch return;
-    if (node.isNull()) return;
+fn dump_highlight(self: *Self, scope: []const u8, _: u32, priority: i32, index: u32, ast_node: syntax.LocatedNode) error{Stop}!void {
+    const sel = Buffer.Selection.from_range(ast_node.range(), self.editor.get_current_root() orelse return, self.editor.metrics);
 
-    const sel = ed.CurSel.selection_from_node(node, root, self.editor.metrics);
-
-    self.dump_ast_node(sel, &node);
-}
-
-fn dump_highlight(self: *Self, range: syntax.Range, scope: []const u8, id: u32, _: usize, priority: i32, index: u32, ast_node: *const syntax.Node) error{Stop}!void {
-    const sel = Buffer.Selection.from_range(range, self.editor.get_current_root() orelse return, self.editor.metrics);
-
-    self.dump_ast_node(sel, ast_node);
+    self.dump_ast_node(ast_node);
 
     var buf: [1024]u8 = undefined;
     const text = self.get_buffer_text(&buf, sel) orelse "";
-    if (self.editor.style_lookup(self.theme, scope, id)) |token| {
+    if (self.editor.style_lookup(self.theme, scope)) |token| {
         if (text.len > 14) {
             _ = self.plane.print("scope {d}({d}): {s} -> \"{s}...\" matched: {s}", .{
                 priority,
@@ -158,7 +141,8 @@ fn dump_highlight(self: *Self, range: syntax.Range, scope: []const u8, id: u32, 
     }) catch return;
 }
 
-fn dump_ast_node(self: *Self, sel: Buffer.Selection, ast_node: *const syntax.Node) void {
+fn dump_ast_node(self: *Self, ast_node: syntax.LocatedNode) void {
+    const sel = Buffer.Selection.from_range(ast_node.range(), self.editor.get_current_root() orelse return, self.editor.metrics);
     var update_match: enum { no, add, set } = .no;
     var match = ed.Match.from_selection(sel);
     if (self.theme) |theme| match.style = .{ .bg = theme.editor_gutter_modified.fg };
@@ -178,17 +162,16 @@ fn dump_ast_node(self: *Self, sel: Buffer.Selection, ast_node: *const syntax.Nod
         else => {},
     }
 
-    const node_token = @intFromPtr(ast_node);
-    if (node_token != self.last_node) {
-        const ast = ast_node.asSExpressionString();
+    const is_new_node = if (self.last_node) |last| !std.meta.eql(last, ast_node.node) else true;
+    if (is_new_node) {
+        const ast = ast_node.node.asSExpressionString();
         _ = self.plane.print("node: {s}\n", .{ast}) catch {};
         syntax.Node.freeSExpressionString(ast);
-        const parent = ast_node.getParent();
-        if (!parent.isNull()) {
-            const ast_parent = parent.asSExpressionString();
+        if (ast_node.parent()) |parent| {
+            const ast_parent = parent.node.asSExpressionString();
             _ = self.plane.print("parent: {s}\n", .{ast_parent}) catch {};
             syntax.Node.freeSExpressionString(ast_parent);
-            const sel_parent = Buffer.Selection.from_range(parent.getRange(), self.editor.get_current_root() orelse return, self.editor.metrics);
+            const sel_parent = Buffer.Selection.from_range(parent.range(), self.editor.get_current_root() orelse return, self.editor.metrics);
             var match_parent = ed.Match.from_selection(sel_parent);
             if (self.theme) |theme| match_parent.style = .{ .bg = theme.editor_gutter_added.fg };
             switch (update_match) {
@@ -198,7 +181,7 @@ fn dump_ast_node(self: *Self, sel: Buffer.Selection, ast_node: *const syntax.Nod
             }
         }
     }
-    self.last_node = @intFromPtr(ast_node);
+    self.last_node = ast_node.node;
 }
 
 fn show_color(self: *Self, tag: []const u8, c_: ?Widget.Theme.Color) void {

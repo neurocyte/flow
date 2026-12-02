@@ -6,8 +6,8 @@
 
     .dependencies = .{
         .syntax = .{
-            .url = "git+https://github.com/neurocyte/flow-syntax?ref=master#641e1942c99734e25af8887b0e651ee068121189",
-            .hash = "flow_syntax-0.7.2-X8jOoa9VAgBX7T0oH-_x6AxtFMjFPmMXKGAMMwG9JZPk",
+            .url = "git+https://github.com/neurocyte/flow-syntax?ref=master#01738c75e13d2b5024fb790be4fbb02330b1dff1",
+            .hash = "flow_syntax-0.7.2-X8jOoWVpAgDRDIGW04PR2eIpTKbzpFIhAGat1McZYn2X",
         },
         .flags = .{
             .url = "git+https://github.com/neurocyte/flags?ref=main#02229fa0c5ee5f204c3041a8e446562860570cbf",
