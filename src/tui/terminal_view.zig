@@ -60,9 +60,8 @@ file_link_: ?file_link.Dest = null,
 
 selection: ?Selection = null,
 selecting: bool = false,
-selection_screen: ?*Vt.Screen = null,
 selection_dropped: usize = 0,
-selection_cleared: usize = 0,
+selection_gen: usize = 0,
 last_click_ms: i64 = 0,
 last_click_pos: Position = .{ .row = 0, .col = 0 },
 click_count: u8 = 0,
@@ -957,9 +956,8 @@ fn begin_selection(self: *Self, mode: SelectionMode, anchor: Position, span: Sel
     self.selection_anchor = anchor;
     self.selection = span;
     self.selecting = true;
-    self.selection_screen = self.vt.vt.back_screen;
     self.selection_dropped = self.vt.vt.droppedRows();
-    self.selection_cleared = self.vt.vt.back_screen.cleared;
+    self.selection_gen = self.vt.vt.selectionGen();
     tui.need_render(@src());
 }
 
@@ -1031,9 +1029,7 @@ fn union_range(a: Selection, b: Selection) Selection {
 
 fn reconcile_selection(self: *Self) void {
     var sel = self.selection orelse return;
-    const screen = self.vt.vt.back_screen;
-    if (self.selection_screen != screen) return self.clear_selection();
-    if (screen.cleared != self.selection_cleared) return self.clear_selection();
+    if (self.vt.vt.selectionGen() != self.selection_gen) return self.clear_selection();
 
     const dropped = self.vt.vt.droppedRows();
     const delta = dropped -| self.selection_dropped;

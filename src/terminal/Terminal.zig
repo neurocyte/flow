@@ -173,6 +173,8 @@ scroll_offset: std.atomic.Value(usize) = .init(0),
 /// history rows of the last published frame
 history_rows: std.atomic.Value(usize) = .init(0),
 want_top_rows: std.atomic.Value(u8) = .init(0),
+/// bumped when a selection over the back screen content is no longer valid
+selection_gen: std.atomic.Value(usize) = .init(0),
 cold_view: ?ColdView = null,
 back_mutex: std.Io.Mutex = .init,
 // dirty is protected by back_mutex. Only access this field when you hold that mutex
@@ -664,6 +666,14 @@ pub fn liveHistoryRows(self: *Terminal) usize {
 pub fn viewTop(self: *const Terminal) usize {
     const history = self.historyRows();
     return history - @min(history, self.scrollOffset());
+}
+
+pub fn selectionGen(self: *const Terminal) usize {
+    return self.selection_gen.load(.acquire);
+}
+
+fn invalidateSelection(self: *Terminal) void {
+    _ = self.selection_gen.fetchAdd(1, .release);
 }
 
 pub fn droppedRows(self: *const Terminal) usize {
@@ -1425,7 +1435,10 @@ pub fn processOutput(self: *Terminal, parser: *Parser, data: []const u8, context
                         switch (kind) {
                             0 => self.back_screen.eraseBelow(),
                             1 => self.back_screen.eraseAbove(),
-                            2 => self.back_screen.eraseAll(),
+                            2 => {
+                                self.back_screen.eraseAll();
+                                self.invalidateSelection();
+                            },
                             3 => {},
                             else => {},
                         }
@@ -2166,6 +2179,7 @@ fn hardReset(self: *Terminal) !void {
     self.back_screen_alt = new_alt;
     self.back_screen = &self.back_screen_pri;
     self.setScrollOffset(0);
+    self.invalidateSelection();
 
     self.mode = .{};
     self.charset_g0 = .ascii;
@@ -2296,6 +2310,7 @@ pub fn setMode(self: *Terminal, mode: u16, private: bool, val: bool) void {
             const from = self.back_screen;
             const to = if (val) &self.back_screen_alt else &self.back_screen_pri;
             self.back_screen = to;
+            if (from != to) self.invalidateSelection();
             // 1049 combines 1047 and 1048.
             if (val and from != to) {
                 to.cursor.copyFrom(from.cursor, self.allocator) catch |e|
@@ -2325,6 +2340,7 @@ pub fn setMode(self: *Terminal, mode: u16, private: bool, val: bool) void {
 fn switchScreen(self: *Terminal, to_alt: bool, clear_alt_on_exit: bool) void {
     const target = if (to_alt) &self.back_screen_alt else &self.back_screen_pri;
     if (self.back_screen == target) return;
+    self.invalidateSelection();
     if (!to_alt and clear_alt_on_exit) self.back_screen.eraseAll();
     target.cursor.copyFrom(self.back_screen.cursor, self.allocator) catch |e|
         log.warn("cursor copy failed switching screen: {}", .{e});
