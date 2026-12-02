@@ -568,7 +568,7 @@ pub const Editor = struct {
         }
     };
 
-    const StyleCache = std.AutoHashMap(u32, ?Widget.Theme.Token);
+    const StyleCache = std.AutoHashMap(usize, ?Widget.Theme.Token);
 
     const Context = command.Context;
     const Meta = command.Metadata;
@@ -2339,7 +2339,7 @@ pub const Editor = struct {
             pos_cache: PosToWidthCache,
             rank: []i64,
             diff_lines: bool = false,
-            fn cb(ctx: *@This(), range: syntax.Range, scope: []const u8, id: u32, idx: usize, priority: i32, pattern_index: u32, _: *const syntax.Node) error{Stop}!void {
+            fn cb(ctx: *@This(), range: syntax.Range, scope: []const u8, _: u32, idx: usize, priority: i32, pattern_index: u32, _: *const syntax.Node) error{Stop}!void {
                 var sel = ctx.pos_cache.from_pos(range, ctx.root, ctx.self.metrics);
 
                 if (idx > 0) return;
@@ -2355,7 +2355,7 @@ pub const Editor = struct {
                     });
                 }
 
-                const style_ = style_cache_lookup(ctx.theme, ctx.cache, scope, id);
+                const style_ = style_cache_lookup(ctx.theme, ctx.cache, scope);
                 const style = if (style_) |sty| sty.style else return;
 
                 // nvim style ranking
@@ -2642,12 +2642,13 @@ pub const Editor = struct {
         };
     }
 
-    fn style_cache_lookup(theme: *const Widget.Theme, cache: *StyleCache, scope: []const u8, id: u32) ?Widget.Theme.Token {
-        return if (cache.get(id)) |sty| ret: {
+    fn style_cache_lookup(theme: *const Widget.Theme, cache: *StyleCache, scope: []const u8) ?Widget.Theme.Token {
+        const key = @intFromPtr(scope.ptr);
+        return if (cache.get(key)) |sty| ret: {
             break :ret sty;
         } else ret: {
             const sty = tui.find_scope_style(theme, scope) orelse null;
-            cache.put(id, sty) catch {};
+            cache.put(key, sty) catch {};
             break :ret sty;
         };
     }
@@ -2677,10 +2678,10 @@ pub const Editor = struct {
         syn.render(&ctx, Ctx.cb, syntax_validator.Validator(*Ctx), range, tui.config().syntax_injection_depth) catch {};
     }
 
-    pub fn style_lookup(self: *Self, theme_: ?*const Widget.Theme, scope: []const u8, id: u32) ?Widget.Theme.Token {
+    pub fn style_lookup(self: *Self, theme_: ?*const Widget.Theme, scope: []const u8) ?Widget.Theme.Token {
         const theme = theme_ orelse return null;
         const cache = &(self.style_cache orelse return null);
-        return style_cache_lookup(theme, cache, scope, id);
+        return style_cache_lookup(theme, cache, scope);
     }
 
     inline fn is_point_in_selection(self: *const Self, sel_: anytype, y_: i32, x_: i32) bool {
