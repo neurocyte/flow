@@ -132,8 +132,8 @@ pub const CellRing = struct {
         return @alignCast(std.mem.bytesAsSlice(Cell, self.drb.data()));
     }
 
-    fn advance(self: *CellRing) void {
-        self.head = (self.head + 1) % self.cap_rows;
+    fn advance(self: *CellRing, n: usize) void {
+        self.head = (self.head + (n % self.cap_rows)) % self.cap_rows;
     }
 };
 
@@ -1234,7 +1234,7 @@ pub fn index(self: *Screen) !void {
                 // scrollback is full
                 try self.evictRow();
                 self.freeRows(self.allocator, 0, 1);
-                self.ring.advance();
+                self.ring.advance(1);
                 self.buf = self.ring.window();
                 self.shiftMarksUp(0, @intCast(total_rows - 1), 1);
                 self.dropped += 1;
@@ -1562,6 +1562,21 @@ pub fn eraseAll(self: *Screen) void {
     self.collapseMarks(self.visible_top, 0, self.visible_top + self.height -| 1, std.math.maxInt(u16));
 }
 
+/// Clear scrollback while leaving the visible viewport intact.
+pub fn clearHistory(self: *Screen, allocator: std.mem.Allocator) void {
+    const history = self.visible_top;
+    self.freeRows(allocator, 0, history);
+    self.ring.advance(history);
+    self.buf = self.ring.window();
+
+    self.shiftMarksUp(0, std.math.maxInt(u32), @intCast(history));
+    if (self.cold) |cold| cold.clearRetainingCapacity();
+
+    self.visible_top = 0;
+    self.cold_overlap = 0;
+    self.dropped = 0;
+}
+
 pub fn deleteCharacters(self: *Screen, n: usize) !void {
     if (n == 0) return;
     if (!self.withinScrollingRegion()) return;
@@ -1648,6 +1663,43 @@ test "scrollback ring drops the oldest line once full and keeps recent history" 
     try testing.expectEqualStrings("7", screen.buf[8].char.bytes());
     try testing.expectEqualStrings(" ", screen.buf[12].char.bytes());
     try testing.expectEqual(@as(usize, 2), screen.historySize());
+}
+
+test "clearHistory drops scrollback but keeps viewport content and marks" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var screen = try Screen.initScrollback(alloc, 4, 2, 2);
+    defer screen.deinit(alloc);
+    try screen.createCold(alloc, 64 * 1024);
+
+    var i: u8 = 0;
+    while (i < 10) : (i += 1) {
+        screen.cursor.col = 0;
+        try screen.print(&.{'0' + i}, 1, false, false);
+        try screen.index();
+    }
+    try testing.expect(screen.hotHistorySize() > 0);
+    try testing.expect(screen.coldRows() > 0);
+    try expectRow(&screen, 0, "9  ");
+
+    screen.cursor.row = 0;
+    try screen.addPromptMark(alloc, .prompt_start, null, .none);
+    screen.cursor.row = 1;
+    try screen.index();
+    try testing.expectEqual(@as(u32, 1), screen.prompt_marks.items[0].row);
+
+    try screen.addPromptMark(alloc, .prompt_start, null, .none);
+    try testing.expectEqual(@as(usize, 2), screen.prompt_marks.items.len);
+    try testing.expectEqual(@as(u32, 3), screen.prompt_marks.items[1].row);
+
+    screen.clearHistory(alloc);
+
+    try testing.expectEqual(@as(usize, 0), screen.historySize());
+    try testing.expectEqual(@as(usize, 0), screen.visible_top);
+    try testing.expectEqual(@as(usize, 0), screen.coldRows());
+    try expectRow(&screen, 0, "   ");
+    try testing.expectEqual(@as(usize, 1), screen.prompt_marks.items.len);
+    try testing.expectEqual(@as(u32, 1), screen.prompt_marks.items[0].row);
 }
 
 test "print: a wrap on the bottom row scrolls instead of overwriting it" {

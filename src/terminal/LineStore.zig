@@ -67,6 +67,16 @@ pub fn deinit(self: *LineStore) void {
     self.ring.deinit();
 }
 
+pub fn clearRetainingCapacity(self: *LineStore) void {
+    self.blocks.clearRetainingCapacity();
+    self.head = 0;
+    self.tail = 0;
+    self.first_line = 0;
+    self.lines = 0;
+    self.dropped_rows = 0;
+    self.scratch.clearRetainingCapacity();
+}
+
 pub fn rows_for(display_width: u32, cols: u16) u32 {
     return if (cols == 0) 1 else @max(1, (display_width + cols - 1) / cols);
 }

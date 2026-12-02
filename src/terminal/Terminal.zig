@@ -1480,7 +1480,12 @@ pub fn processOutput(self: *Terminal, parser: *Parser, data: []const u8, context
                                 self.back_screen.eraseAll();
                                 self.invalidateSelection();
                             },
-                            3 => {},
+                            3 => {
+                                self.back_screen_pri.clearHistory(self.allocator);
+                                self.invalidateSelection();
+                                self.setScrollOffset(0);
+                                self.dropColdView();
+                            },
                             else => {},
                         }
                     },
