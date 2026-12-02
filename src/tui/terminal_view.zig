@@ -450,8 +450,11 @@ pub fn receive(self: *Self, from: tp.pid_ref, m: tp.message) error{Exit}!bool {
                 return true;
             }
         }
-        if (!input.is_modifier(keypress))
+        if (!input.is_modifier(keypress)) {
             _ = self.vt.scroll_to_bottom();
+            if (tui.config().terminal_selection_clear_on_typing or keypress == input.key.escape)
+                self.clear_selection();
+        }
     }
     self.vt.vt.update(switch (event) {
         input.event.release => .{ .key_release = key },
@@ -1171,6 +1174,7 @@ fn navigate_to_file_link(dest: *const file_link.FileDest) void {
 }
 
 fn paste(self: *Self, text: []const u8) void {
+    if (tui.config().terminal_selection_clear_on_typing) self.clear_selection();
     self.vt.paste(text);
     tui.need_render(@src());
 }
