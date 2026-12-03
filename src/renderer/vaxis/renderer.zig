@@ -1177,6 +1177,9 @@ const Loop = struct {
                 defer a.free(buf);
                 var n: usize = 0;
                 var need_read = false;
+                // With kitty keyboard the escape key is CSI 27 u, so a lone ESC at
+                // the end of a read is the start of a sequence split across reads.
+                var kitty_keyboard = false;
 
                 while (!self.should_quit) {
                     if (n >= buf.len) {
@@ -1190,12 +1193,16 @@ const Loop = struct {
                         n = n + n_;
                         need_read = false;
                     }
-                    const result = try parser.parse(buf[0..n], a);
+                    const result = if (kitty_keyboard and n == 1 and buf[0] == 0x1b)
+                        vaxis.Parser.Result{ .event = null, .n = 0 }
+                    else
+                        try parser.parse(buf[0..n], a);
                     if (result.n == 0) {
                         need_read = true;
                         continue;
                     }
                     if (result.event) |event| {
+                        if (event == .cap_kitty_keyboard) kitty_keyboard = true;
                         self.postEvent(event);
                     }
                     if (result.n < n) {
