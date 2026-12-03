@@ -863,6 +863,22 @@ fn collapseMarks(self: *Screen, at_row: usize, at_col: usize, through_row: usize
     self.prompt_marks.replaceRangeAssumeCapacity(first, end - first, keep[0..n]);
 }
 
+fn shiftMarksDown(self: *Screen, top: u32, bottom: u32, n: u32) void {
+    if (n == 0 or top > bottom) return;
+    var i: usize = 0;
+    while (i < self.prompt_marks.items.len) {
+        const r = self.prompt_marks.items[i].row;
+        if (r >= top and r <= bottom and r + n > bottom) {
+            _ = self.prompt_marks.orderedRemove(i);
+        } else if (r >= top and r <= bottom) {
+            self.prompt_marks.items[i].row = r + n;
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+}
+
 /// Append the trimmed plain-text contents of `row` of `self.buf` to `out`,
 /// where `row` is an absolute index in `self.buf` (0 is the oldest history
 /// row, `visible_top + height` is one past the bottom of the viewport).
@@ -1507,6 +1523,9 @@ pub fn insertLine(self: *Screen, n: usize) !void {
             self.buf[i].erase(self.allocator, self.cursor.style.bg);
         }
     }
+    const sr_top: u32 = @intCast(self.visible_top + self.cursor.row);
+    const sr_bottom: u32 = @intCast(self.visible_top + self.scrolling_region.bottom);
+    self.shiftMarksDown(sr_top, sr_bottom, @intCast(adjusted_n));
     self.linesMoved(@intCast(adjusted_n));
 }
 
@@ -2323,4 +2342,58 @@ test "erases do not move marks in the history" {
     try std.testing.expectEqual(2, screen.prompt_marks.items.len);
     try expectMark(screen.prompt_marks.items[0], .prompt_start, 0, 0);
     try expectMark(screen.prompt_marks.items[1], .output_start, 2, 0);
+}
+
+test "insertLine moves the marks below the cursor down" {
+    const alloc = std.testing.allocator;
+    var screen = try Screen.init(alloc, 10, 5);
+    defer screen.deinit(alloc);
+    try testMark(&screen, 0, 0, .prompt_start, null);
+    try testMark(&screen, 2, 0, .output_start, null);
+    try testMark(&screen, 3, 4, .output_end, 0);
+    screen.cursor.row = 1;
+    screen.cursor.col = 0;
+    try screen.insertLine(1);
+    try expectMarksSorted(&screen);
+    try std.testing.expectEqual(3, screen.prompt_marks.items.len);
+    try expectMark(screen.prompt_marks.items[0], .prompt_start, 0, 0);
+    try expectMark(screen.prompt_marks.items[1], .output_start, 3, 0);
+    try expectMark(screen.prompt_marks.items[2], .output_end, 4, 4);
+}
+
+test "insertLine removes the marks pushed out of the scrolling region" {
+    const alloc = std.testing.allocator;
+    var screen = try Screen.init(alloc, 10, 5);
+    defer screen.deinit(alloc);
+    screen.scrolling_region.top = 1;
+    screen.scrolling_region.bottom = 3;
+    try testMark(&screen, 1, 0, .prompt_start, null);
+    try testMark(&screen, 2, 0, .output_start, null);
+    try testMark(&screen, 3, 0, .output_end, 0);
+    try testMark(&screen, 4, 0, .prompt_start, null);
+    screen.cursor.row = 1;
+    try screen.insertLine(2);
+    try expectMarksSorted(&screen);
+    try std.testing.expectEqual(2, screen.prompt_marks.items.len);
+    try expectMark(screen.prompt_marks.items[0], .prompt_start, 3, 0);
+    try expectMark(screen.prompt_marks.items[1], .prompt_start, 4, 0);
+}
+
+test "reverseIndex at the region top moves the marks down" {
+    const alloc = std.testing.allocator;
+    var screen = try Screen.init(alloc, 10, 5);
+    defer screen.deinit(alloc);
+    screen.scrolling_region.top = 1;
+    screen.scrolling_region.bottom = 3;
+    try testMark(&screen, 0, 0, .output_end, 0);
+    try testMark(&screen, 1, 0, .prompt_start, null);
+    try testMark(&screen, 3, 0, .output_start, null);
+    screen.cursor.row = 1;
+    screen.cursor.col = 5;
+    try screen.reverseIndex();
+    try expectMarksSorted(&screen);
+    try std.testing.expectEqual(2, screen.prompt_marks.items.len);
+    try expectMark(screen.prompt_marks.items[0], .output_end, 0, 0);
+    try expectMark(screen.prompt_marks.items[1], .prompt_start, 2, 0);
+    try std.testing.expectEqual(@as(u16, 5), screen.cursor.col);
 }
