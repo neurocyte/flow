@@ -557,6 +557,7 @@ pub fn resizeVertical(self: *Screen, allocator: std.mem.Allocator, new_h: u16) v
     } else {
         const keep_above = @min(@as(usize, self.cursor.row), nh - 1);
         const src_vp_start = @as(usize, self.cursor.row) - keep_above;
+        if (src_vp_start + nh < old_h) self.invalidateSelectionRows(src_vp_start + nh, old_h - 1);
         self.freeRows(allocator, self.visible_top + src_vp_start + nh, self.visible_top + old_h);
         self.visible_top += src_vp_start;
         self.cursor.row = @intCast(keep_above);

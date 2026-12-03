@@ -446,6 +446,8 @@ pub fn resize(self: *Terminal, ws: Winsize, reflow: bool) !void {
     const alt_state = self.back_screen_alt.appState();
     const width_unchanged = ws.cols == self.back_screen_pri.width;
     const fits = ws.rows <= self.back_screen_pri.buf.len / self.back_screen_pri.width;
+    if (!(width_unchanged and fits and self.back_screen == &self.back_screen_pri))
+        self.invalidateSelection();
     if (width_unchanged and fits) {
         const scroll_offset = self.scrollOffset();
         const top = self.back_screen_pri.historySize() -| scroll_offset;
@@ -2933,4 +2935,27 @@ test "a full screen scroll on the alt screen keeps the selection rows" {
     try std.testing.expectEqual(dropped + 1, t.term.droppedRows());
     try std.testing.expectEqual(RowRange{ .first = 2, .last = 2 }, t.term.selection.range);
     try std.testing.expectEqual(before.gen, t.term.selectionGen());
+}
+
+test "resize keeps the selection only for height changes on the primary screen" {
+    const Case = struct { setup: []const u8, rows: u16, cols: u16, watch: RowRange, kept: bool };
+    const cases = [_]Case{
+        .{ .setup = "", .rows = 8, .cols = 10, .watch = .{ .first = 2, .last = 2 }, .kept = true },
+        .{ .setup = "1\r\n2\r\n3\r\n4\r\n5", .rows = 3, .cols = 10, .watch = .{ .first = 2, .last = 2 }, .kept = true },
+        .{ .setup = "\x1b[H", .rows = 3, .cols = 10, .watch = .{ .first = 1, .last = 1 }, .kept = true },
+        .{ .setup = "\x1b[H", .rows = 3, .cols = 10, .watch = .{ .first = 3, .last = 3 }, .kept = false },
+        .{ .setup = "", .rows = 5, .cols = 12, .watch = .{ .first = 2, .last = 2 }, .kept = false },
+        .{ .setup = "\x1b[?1049h", .rows = 8, .cols = 10, .watch = .{ .first = 2, .last = 2 }, .kept = false },
+    };
+    for (cases, 0..) |case, i| {
+        errdefer std.debug.print("case {d}\n", .{i});
+        var t: TestTerminal = undefined;
+        try t.init(5);
+        defer t.deinit();
+        try t.feed(case.setup);
+        const before = t.term.watchSelection(case.watch);
+        try t.term.resize(.{ .rows = case.rows, .cols = case.cols, .x_pixel = 0, .y_pixel = 0 }, false);
+        try std.testing.expectEqual(case.kept, t.term.selectionGen() == before.gen);
+        if (case.kept) try std.testing.expectEqual(case.watch, t.term.selection.range.?);
+    }
 }
