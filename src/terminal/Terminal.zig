@@ -1186,14 +1186,20 @@ fn encodeKey(self: *Terminal, k: vaxis.Key, event: key.Event) !void {
 }
 
 fn writeKey(self: *Terminal, writer: *std.Io.Writer, k: vaxis.Key, event: key.Event) !void {
-    if (self.mode.win32_input) return win32_key.encode(writer, k, event);
+    if (self.win32InputActive()) return win32_key.encode(writer, k, event);
     try key.encode(writer, k, event, self.back_screen.csi_u_flags, self.mode.cursor_keys_app, self.modify_other_keys);
+}
+
+/// ConPTY always enables win32-input-mode, but kitty flags pushed by an application
+/// behind it (e.g. over ssh) take precedence.
+fn win32InputActive(self: *const Terminal) bool {
+    return self.mode.win32_input and @as(u5, @bitCast(self.back_screen.csi_u_flags)) == 0;
 }
 
 /// True when the running application wants every key event, modifier keys included:
 /// kitty keyboard "report all keys as escape codes" or win32-input-mode.
 pub fn wantsAllKeys(self: *const Terminal) bool {
-    return self.mode.win32_input or self.back_screen.csi_u_flags.report_all_as_ctl_seqs;
+    return self.win32InputActive() or self.back_screen.csi_u_flags.report_all_as_ctl_seqs;
 }
 
 /// POSIX only: returns the pty master fd for use by the pty actor read loop.
