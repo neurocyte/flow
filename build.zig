@@ -356,6 +356,10 @@ pub fn build_exe(
         .root_source_file = b.path("src/time_fmt.zig"),
     });
 
+    const program_resume_mod = b.createModule(.{
+        .root_source_file = b.path("src/program_resume.zig"),
+    });
+
     const config_mod = b.createModule(.{
         .root_source_file = b.path("src/config.zig"),
         .imports = &.{
@@ -1383,6 +1387,20 @@ pub fn build_exe(
         break :blk b.addRunArtifact(tests);
     };
 
+    const program_resume_test_run_cmd = blk: {
+        const tests = b.addTest(.{
+            .name = "test-program_resume",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/program_resume.zig"),
+                .target = target,
+                .optimize = optimize,
+            }),
+            .filters = test_filters,
+        });
+        if (install_tests) b.installArtifact(tests);
+        break :blk b.addRunArtifact(tests);
+    };
+
     const terminal_wt_profiles_test_run_cmd = blk: {
         const tests = b.addTest(.{
             .name = "test-terminal_wt_profiles",
@@ -1671,6 +1689,7 @@ pub fn build_exe(
             .{ .name = "snippet", .module = snippet_mod },
             .{ .name = "lsp_types", .module = lsp_types_mod },
             .{ .name = "time_fmt", .module = time_fmt_mod },
+            .{ .name = "program_resume", .module = program_resume_mod },
             .{ .name = "Terminal", .module = Terminal_mod },
             .{ .name = "fetch", .module = fetch_mod },
             .{ .name = "dbus", .module = dbus_mod },
@@ -1882,6 +1901,7 @@ pub fn build_exe(
     test_step.dependOn(&terminal_wt_profiles_test_run_cmd.step);
     test_step.dependOn(&terminal_icons_test_run_cmd.step);
     test_step.dependOn(&command_line_test_run_cmd.step);
+    test_step.dependOn(&program_resume_test_run_cmd.step);
     test_step.dependOn(&double_mapped_ring_buffer_test_run_cmd.step);
     test_step.dependOn(&chord_key_test_run_cmd.step);
     test_step.dependOn(&fetch_test_run_cmd.step);

@@ -807,6 +807,11 @@ pub fn set_terminal_working_directory(self: *Self, absolute_path: []const u8) vo
     _ = absolute_path;
 }
 
+pub fn write_raw_osc(self: *Self, sequence: []const u8) void {
+    _ = self;
+    _ = sequence;
+}
+
 pub const copy_to_windows_clipboard = @import("tuirenderer").copy_to_windows_clipboard;
 pub const request_windows_clipboard = @import("tuirenderer").request_windows_clipboard;
 
