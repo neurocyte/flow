@@ -173,10 +173,8 @@ scroll_offset: std.atomic.Value(usize) = .init(0),
 /// history rows of the last published frame
 history_rows: std.atomic.Value(usize) = .init(0),
 want_top_rows: std.atomic.Value(u8) = .init(0),
-/// bumped when a selection over the back screen content is no longer valid
-selection_gen: std.atomic.Value(usize) = .init(0),
-/// rows of the selection, counted with dropped rows. Protected by back_mutex.
-selection_watch: ?RowRange = null,
+/// the range is protected by back_mutex
+selection: Screen.SelectionWatch = .{},
 cold_view: ?ColdView = null,
 back_mutex: std.Io.Mutex = .init,
 // dirty is protected by back_mutex. Only access this field when you hold that mutex
@@ -338,6 +336,7 @@ pub fn deinit(self: *Terminal) void {
 
 pub fn spawn(self: *Terminal) !void {
     self.back_screen = &self.back_screen_pri;
+    self.attachSelection();
 
     if (is_windows)
         try self.cmd.spawn(self.allocator, &self.pty)
@@ -473,6 +472,7 @@ pub fn resize(self: *Terminal, ws: Winsize, reflow: bool) !void {
     }
     self.back_screen_pri.setAppState(pri_state);
     self.back_screen_alt.setAppState(alt_state);
+    self.attachSelection();
 
     _ = try self.publishLocked(.now, @ptrCast(self), ignoreTerminalEvent);
 
@@ -671,39 +671,35 @@ pub fn viewTop(self: *const Terminal) usize {
 }
 
 pub fn selectionGen(self: *const Terminal) usize {
-    return self.selection_gen.load(.acquire);
+    return self.selection.gen.load(.acquire);
+}
+
+pub fn selectionShift(self: *const Terminal) isize {
+    return self.selection.shift.load(.acquire);
 }
 
 fn invalidateSelection(self: *Terminal) void {
-    _ = self.selection_gen.fetchAdd(1, .release);
+    self.selection.invalidate();
 }
 
-pub const RowRange = struct { first: usize, last: usize };
+fn attachSelection(self: *Terminal) void {
+    self.back_screen_pri.selection = &self.selection;
+    self.back_screen_alt.selection = &self.selection;
+}
 
-pub fn watchSelection(self: *Terminal, range: ?RowRange) void {
+pub const RowRange = Screen.RowRange;
+pub const SelectionState = struct { gen: usize, shift: isize };
+
+pub fn watchSelection(self: *Terminal, range: ?RowRange) SelectionState {
     self.back_mutex.lockUncancelable(self.io);
     defer self.back_mutex.unlock(self.io);
-    self.selection_watch = range;
-}
-
-fn invalidateSelectionRows(self: *Terminal, first: usize, last: usize) void {
-    const watch = self.selection_watch orelse return;
-    const top = self.rowNumber(self.back_screen.visible_top) + self.droppedRows();
-    if (top + first <= watch.last and top + last >= watch.first) {
-        self.selection_watch = null;
-        self.invalidateSelection();
-    }
+    self.selection.range = range;
+    return .{ .gen = self.selectionGen(), .shift = self.selectionShift() };
 }
 
 fn invalidateSelectionCursorRow(self: *Terminal) void {
     const row = self.back_screen.cursor.row;
-    self.invalidateSelectionRows(row, row);
-}
-
-fn invalidateSelectionLinesBelowCursor(self: *Terminal) void {
-    const back = self.back_screen;
-    if (!back.withinScrollingRegion()) return;
-    self.invalidateSelectionRows(back.cursor.row, back.scrolling_region.bottom);
+    self.back_screen.invalidateSelectionRows(row, row);
 }
 
 pub fn droppedRows(self: *const Terminal) usize {
@@ -1466,11 +1462,11 @@ pub fn processOutput(self: *Terminal, parser: *Parser, data: []const u8, context
                         switch (kind) {
                             0 => {
                                 self.back_screen.eraseBelow();
-                                self.invalidateSelectionRows(self.back_screen.cursor.row, self.back_screen.height -| 1);
+                                self.back_screen.invalidateSelectionRows(self.back_screen.cursor.row, self.back_screen.height -| 1);
                             },
                             1 => {
                                 self.back_screen.eraseAbove();
-                                self.invalidateSelectionRows(0, self.back_screen.cursor.row);
+                                self.back_screen.invalidateSelectionRows(0, self.back_screen.cursor.row);
                             },
                             2 => {
                                 self.back_screen.eraseAll();
@@ -1498,14 +1494,12 @@ pub fn processOutput(self: *Terminal, parser: *Parser, data: []const u8, context
                         var iter = seq.iterator(u16);
                         const n = iter.next() orelse 1;
                         try self.back_screen.insertLine(n);
-                        self.invalidateSelectionLinesBelowCursor();
                     },
                     // Delete Lines
                     'M' => {
                         var iter = seq.iterator(u16);
                         const n = iter.next() orelse 1;
                         try self.back_screen.deleteLine(n);
-                        self.invalidateSelectionLinesBelowCursor();
                     },
                     // Delete Character
                     'P' => {
@@ -2210,6 +2204,7 @@ fn hardReset(self: *Terminal) !void {
     self.back_screen_alt.deinit(self.allocator);
     self.back_screen_alt = new_alt;
     self.back_screen = &self.back_screen_pri;
+    self.attachSelection();
     self.setScrollOffset(0);
     self.invalidateSelection();
 
@@ -2807,6 +2802,7 @@ const TestTerminal = struct {
             .winsize = .{ .rows = rows, .cols = 10, .x_pixel = 0, .y_pixel = 0 },
         }, &self.write_buf);
         self.term.back_screen = &self.term.back_screen_pri;
+        self.term.attachSelection();
     }
 
     fn deinit(self: *TestTerminal) void {
@@ -2820,7 +2816,7 @@ const TestTerminal = struct {
     }
 
     fn invalidates(self: *TestTerminal, watch: RowRange, data: []const u8) !bool {
-        self.term.watchSelection(watch);
+        _ = self.term.watchSelection(watch);
         const gen = self.term.selectionGen();
         try self.feed(data);
         return self.term.selectionGen() != gen;
@@ -2846,7 +2842,7 @@ test "erase operations invalidate only a selection they overlap" {
         .{ "\x1b[2;1H\x1b[J", true },
         .{ "\x1b[2;1H\x1b[1J", false },
         .{ "\x1b[3;1H\x1b[1J", true },
-        .{ "\x1b[1;1H\x1b[L", true },
+        .{ "\x1b[2;1H\x1b[L", true },
         .{ "\x1b[4;1H\x1b[L", false },
         .{ "\x1b[2;1H\x1b[M", true },
         .{ "\x1b[4;1H\x1b[M", false },
@@ -2867,7 +2863,7 @@ test "an invalidated selection stops watching" {
     try t.init(5);
     defer t.deinit();
     try std.testing.expect(try t.invalidates(.{ .first = 0, .last = 4 }, "\x1b[K"));
-    try std.testing.expectEqual(null, t.term.selection_watch);
+    try std.testing.expectEqual(null, t.term.selection.range);
 }
 
 test "erases on the screen do not invalidate a selection in the history" {
@@ -2886,4 +2882,55 @@ test "RIS invalidates the selection" {
     const gen = t.term.selectionGen();
     try t.feed("\x1bc");
     try std.testing.expect(t.term.selectionGen() != gen);
+}
+
+test "region scrolls move a selection inside the region" {
+    var t: TestTerminal = undefined;
+    try t.init(5);
+    defer t.deinit();
+    const Case = struct { []const u8, RowRange, ?RowRange };
+    const cases = [_]Case{
+        .{ "\x1b[2;4r\x1b[S", .{ .first = 2, .last = 2 }, .{ .first = 1, .last = 1 } },
+        .{ "\x1b[2;4r\x1b[T", .{ .first = 2, .last = 2 }, .{ .first = 3, .last = 3 } },
+        .{ "\x1b[2;4r\x1b[4;1H\n", .{ .first = 2, .last = 3 }, .{ .first = 1, .last = 2 } },
+        .{ "\x1b[2;4r\x1b[2;1H\x1bM", .{ .first = 1, .last = 2 }, .{ .first = 2, .last = 3 } },
+        .{ "\x1b[2;4r\x1b[S", .{ .first = 1, .last = 1 }, null },
+        .{ "\x1b[2;4r\x1b[2S", .{ .first = 2, .last = 2 }, null },
+        .{ "\x1b[2;4r\x1b[T", .{ .first = 3, .last = 3 }, null },
+        .{ "\x1b[2;4r\x1b[S", .{ .first = 0, .last = 1 }, null },
+        .{ "\x1b[2;4r\x1b[S", .{ .first = 3, .last = 4 }, null },
+        .{ "\x1b[2;4r\x1b[S", .{ .first = 4, .last = 4 }, .{ .first = 4, .last = 4 } },
+        .{ "\x1b[2;4r\x1b[S", .{ .first = 0, .last = 0 }, .{ .first = 0, .last = 0 } },
+        .{ "\x1b[S", .{ .first = 2, .last = 4 }, .{ .first = 1, .last = 3 } },
+        .{ "\x1b[2;4r\x1b[2;1H\x1b[M", .{ .first = 2, .last = 2 }, .{ .first = 1, .last = 1 } },
+        .{ "\x1b[2;4r\x1b[2;1H\x1b[L", .{ .first = 2, .last = 2 }, .{ .first = 3, .last = 3 } },
+        .{ "\x1b[1;1H\x1b[2M", .{ .first = 3, .last = 4 }, .{ .first = 1, .last = 2 } },
+        .{ "\x1b[2;4r\x1b[2;1H\x1b[M", .{ .first = 1, .last = 1 }, null },
+        .{ "\x1b[2;4r\x1b[3;1H\x1b[M", .{ .first = 2, .last = 2 }, null },
+        .{ "\x1b[2;4r\x1b[3;1H\x1b[M", .{ .first = 1, .last = 1 }, .{ .first = 1, .last = 1 } },
+    };
+    for (cases) |case| {
+        const seq, const watch, const expected = case;
+        errdefer std.debug.print("sequence: {f}\n", .{std.ascii.hexEscape(seq, .lower)});
+        const before = t.term.watchSelection(watch);
+        try t.feed(seq);
+        try t.feed("\x1b[r");
+        try std.testing.expectEqual(expected, t.term.selection.range);
+        try std.testing.expectEqual(expected == null, t.term.selectionGen() != before.gen);
+        const moved: isize = if (expected) |e| @as(isize, @intCast(e.first)) - @as(isize, @intCast(watch.first)) else 0;
+        try std.testing.expectEqual(moved, t.term.selectionShift() - before.shift);
+    }
+}
+
+test "a full screen scroll on the alt screen keeps the selection rows" {
+    var t: TestTerminal = undefined;
+    try t.init(5);
+    defer t.deinit();
+    try t.feed("\x1b[?1049h");
+    const before = t.term.watchSelection(.{ .first = 2, .last = 2 });
+    const dropped = t.term.droppedRows();
+    try t.feed("\x1b[5;1H\n");
+    try std.testing.expectEqual(dropped + 1, t.term.droppedRows());
+    try std.testing.expectEqual(RowRange{ .first = 2, .last = 2 }, t.term.selection.range);
+    try std.testing.expectEqual(before.gen, t.term.selectionGen());
 }

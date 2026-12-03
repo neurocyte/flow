@@ -204,6 +204,7 @@ width: u16 = 0,
 height: u16 = 0,
 visible_top: usize = 0,
 dropped: usize = 0,
+selection: ?*SelectionWatch = null,
 
 scrolling_region: ScrollingRegion,
 
@@ -600,6 +601,64 @@ pub fn historySize(self: *const Screen) usize {
 /// history rows that are in `buf` only
 pub fn hotHistorySize(self: *const Screen) usize {
     return self.visible_top - self.cold_overlap;
+}
+
+pub const RowRange = struct { first: usize, last: usize };
+
+/// the rows of the embedding widget's selection, kept by the Terminal
+pub const SelectionWatch = struct {
+    /// rows as selectionRow counts them, null if there is no selection
+    range: ?RowRange = null,
+    /// bumped when the selection is no longer valid
+    gen: std.atomic.Value(usize) = .init(0),
+    /// rows the selection moved down (up if negative) with scrolls of the scrolling region
+    shift: std.atomic.Value(isize) = .init(0),
+
+    pub fn invalidate(self: *SelectionWatch) void {
+        self.range = null;
+        _ = self.gen.fetchAdd(1, .release);
+    }
+};
+
+/// the number of visible `row` counted from the first row ever, including dropped rows
+fn selectionRow(self: *const Screen, row: usize) usize {
+    const dropped = if (self.cold) |cold| cold.dropped_rows else self.dropped;
+    return self.coldRows() + self.visible_top + row -| self.cold_overlap + dropped;
+}
+
+/// invalidate the selection if it overlaps visible rows `first` to `last`
+pub fn invalidateSelectionRows(self: *Screen, first: usize, last: usize) void {
+    const watch = self.selection orelse return;
+    const range = watch.range orelse return;
+    if (self.selectionRow(first) <= range.last and self.selectionRow(last) >= range.first)
+        watch.invalidate();
+}
+
+/// visible rows `top` to `bottom` moved down by `delta` rows (up if negative)
+fn moveSelection(self: *Screen, top: usize, bottom: usize, delta: isize) void {
+    const watch = self.selection orelse return;
+    const range = watch.range orelse return;
+    const region_first = self.selectionRow(top);
+    const region_last = self.selectionRow(bottom);
+    if (range.last < region_first or range.first > region_last) return;
+    const full_width = self.scrolling_region.left == 0 and self.scrolling_region.right == self.width - 1;
+    if (!full_width or range.first < region_first or range.last > region_last) return watch.invalidate();
+    const first = @as(isize, @intCast(range.first)) + delta;
+    const last = @as(isize, @intCast(range.last)) + delta;
+    if (first < region_first or last > region_last) return watch.invalidate();
+    watch.range = .{ .first = @intCast(first), .last = @intCast(last) };
+    _ = watch.shift.fetchAdd(delta, .release);
+}
+
+/// the lines from the cursor row to the bottom of the scrolling region moved
+/// down by `delta` rows (up if negative). From the top of the region that is a
+/// scroll, which the selection follows. Below it the selection is invalidated.
+fn linesMoved(self: *Screen, delta: isize) void {
+    const bottom = self.scrolling_region.bottom;
+    if (self.cursor.row == self.scrolling_region.top)
+        self.moveSelection(self.cursor.row, bottom, delta)
+    else
+        self.invalidateSelectionRows(self.cursor.row, bottom);
 }
 
 pub fn coldRows(self: *const Screen) usize {
@@ -1373,6 +1432,7 @@ pub fn deleteLine(self: *Screen, n: usize) !void {
     const sr_top: u32 = @intCast(self.visible_top + self.cursor.row);
     const sr_bottom: u32 = @intCast(self.visible_top + self.scrolling_region.bottom);
     self.shiftMarksUp(sr_top, sr_bottom, @intCast(cnt));
+    self.linesMoved(-@as(isize, @intCast(cnt)));
 }
 
 /// insert n lines at the cursor, pushing down the lines below it in the scrolling region
@@ -1403,6 +1463,7 @@ pub fn insertLine(self: *Screen, n: usize) !void {
             self.buf[i].erase(self.allocator, self.cursor.style.bg);
         }
     }
+    self.linesMoved(@intCast(adjusted_n));
 }
 
 pub fn eraseBelow(self: *Screen) void {

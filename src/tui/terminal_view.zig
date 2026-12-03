@@ -62,6 +62,7 @@ selection: ?Selection = null,
 selecting: bool = false,
 selection_dropped: usize = 0,
 selection_gen: usize = 0,
+selection_shift: isize = 0,
 last_click_ms: i64 = 0,
 last_click_pos: Position = .{ .row = 0, .col = 0 },
 click_count: u8 = 0,
@@ -957,17 +958,18 @@ fn begin_selection(self: *Self, mode: SelectionMode, anchor: Position, span: Sel
     self.selection = span;
     self.selecting = true;
     self.selection_dropped = self.vt.vt.droppedRows();
-    self.selection_gen = self.vt.vt.selectionGen();
-    self.watch_selection();
+    self.selection_gen = self.watch_selection();
     tui.need_render(@src());
 }
 
-fn watch_selection(self: *Self) void {
-    const sel = (self.selection orelse return self.vt.vt.watchSelection(null)).ordered();
-    self.vt.vt.watchSelection(.{
-        .first = sel.start.row + self.selection_dropped,
-        .last = sel.end.row + self.selection_dropped,
-    });
+fn watch_selection(self: *Self) usize {
+    const range: ?Vt.Terminal.RowRange = if (self.selection) |sel| blk: {
+        const s = sel.ordered();
+        break :blk .{ .first = s.start.row + self.selection_dropped, .last = s.end.row + self.selection_dropped };
+    } else null;
+    const state = self.vt.vt.watchSelection(range);
+    self.selection_shift = state.shift;
+    return state.gen;
 }
 
 fn next_click(self: *Self, coord: MouseEvent.Coord) u8 {
@@ -1040,18 +1042,25 @@ fn reconcile_selection(self: *Self) void {
     var sel = self.selection orelse return;
     if (self.vt.vt.selectionGen() != self.selection_gen) return self.clear_selection();
 
+    const shift = self.vt.vt.selectionShift();
     const dropped = self.vt.vt.droppedRows();
-    const delta = dropped -| self.selection_dropped;
+    const delta = (shift - self.selection_shift) - @as(isize, @intCast(dropped -| self.selection_dropped));
+    self.selection_shift = shift;
+    self.selection_dropped = @max(dropped, self.selection_dropped);
     if (delta == 0) return;
-    self.selection_dropped = dropped;
-    if (sel.begin.row < delta or sel.end.row < delta) return self.clear_selection();
-    sel.begin.row -= delta;
-    sel.end.row -= delta;
-    self.selection_anchor.row -|= delta;
+    sel.begin.row = move_row(sel.begin.row, delta) orelse return self.clear_selection();
+    sel.end.row = move_row(sel.end.row, delta) orelse return self.clear_selection();
+    self.selection_anchor.row = move_row(self.selection_anchor.row, delta) orelse 0;
     self.selection = sel;
 }
 
+fn move_row(row: usize, delta: isize) ?usize {
+    const moved = @as(isize, @intCast(row)) + delta;
+    return if (moved < 0) null else @intCast(moved);
+}
+
 fn selection_extend(self: *Self, coord: MouseEvent.Coord) void {
+    self.reconcile_selection();
     if (self.selection == null) return;
     const cur = self.coord_to_position(coord);
     self.selection = switch (self.selection_mode) {
@@ -1059,7 +1068,7 @@ fn selection_extend(self: *Self, coord: MouseEvent.Coord) void {
         .word => union_range(self.word_range(self.selection_anchor), self.word_range(cur)),
         .line => union_range(self.line_range(self.selection_anchor), self.line_range(cur)),
     };
-    self.watch_selection();
+    _ = self.watch_selection();
     tui.need_render(@src());
 }
 
@@ -1075,7 +1084,7 @@ fn selection_finish(self: *Self) void {
     if (self.selection_mode == .char) if (self.selection) |sel| {
         if (sel.begin.row == sel.end.row and sel.begin.col == sel.end.col) {
             self.selection = null;
-            self.watch_selection();
+            _ = self.watch_selection();
             tui.need_render(@src());
         }
     };
@@ -1098,7 +1107,7 @@ fn clear_selection(self: *Self) void {
     if (self.selection != null or self.selecting) {
         self.selection = null;
         self.selecting = false;
-        self.watch_selection();
+        _ = self.watch_selection();
         tui.need_render(@src());
     }
 }
