@@ -537,10 +537,7 @@ pub const Editor = struct {
     restored_state: bool = false,
 
     need_save_after_filter: ?struct {
-        then: ?struct {
-            cmd: []const u8,
-            args: cbor.Raw,
-        } = null,
+        then: ?cbor.Raw = null,
         overwrite: Buffer.Manager.Overwrite = .check,
     } = null,
 
@@ -845,6 +842,7 @@ pub const Editor = struct {
         self.word_changes.deinit(self.allocator);
         self.word_deletions.deinit(self.allocator);
         self.clear_event_triggers();
+        self.filter_deinit();
         if (self.syntax) |syn| syn.destroy();
         if (self.syntax_worker) |*worker| worker.deinit();
         self.cancel_all_tabstops();
@@ -7907,7 +7905,8 @@ pub const Editor = struct {
         }
 
         if ((option == .default and self.enable_format_on_save) or option == .format) if (self.get_formatter()) |_| {
-            self.need_save_after_filter = .{ .then = if (then) .{ .cmd = cmd, .args = args } else null, .overwrite = overwrite };
+            self.clear_save_after_filter();
+            self.need_save_after_filter = .{ .then = if (then) try self.then_message(cmd, args) else null, .overwrite = overwrite };
             const primary = self.get_primary();
             const sel = primary.selection;
             primary.selection = null;
@@ -9469,36 +9468,31 @@ pub const Editor = struct {
         std.log.err("filter: ERR: {s}", .{bytes});
         if (tui.config().ignore_filter_stderr) return;
         defer self.filter_deinit();
-        if (self.need_save_after_filter) |info| {
-            const then_msg = if (info.then) |then| try self.then_message(then.cmd, then.args) else null;
-            defer if (then_msg) |msg| self.allocator.free(msg.bytes);
-            try self.save_overwrite(then_msg, info.overwrite);
-        }
+        try self.save_after_filter();
     }
 
     fn filter_not_found(self: *Self, _: std.Io, _: std.Io.Timestamp) !void {
         defer self.filter_deinit();
         if (self.filter_) |*state|
             std.log.err("executable '{?s}' not found", .{state.arg0});
-        if (self.need_save_after_filter) |info| {
-            const then_msg = if (info.then) |then| try self.then_message(then.cmd, then.args) else null;
-            defer if (then_msg) |msg| self.allocator.free(msg.bytes);
-            try self.save_overwrite(then_msg, info.overwrite);
-        }
+        try self.save_after_filter();
     }
 
     fn filter_done(self: *Self, _: std.Io, now: std.Io.Timestamp) !void {
+        const state = if (self.filter_) |*s| s else return error.Stop;
+        defer self.filter_deinit();
         const b = try self.buf_for_update();
         const buffer = self.buffer orelse return;
         const root = b.root;
-        const state = if (self.filter_) |*s| s else return error.Stop;
-        if (state.before_root != root) return error.Stop;
-        defer self.filter_deinit();
+        if (state.before_root != root) {
+            std.log.err("filter: buffer changed, filter output dropped", .{});
+            return self.save_after_filter();
+        }
         const primary = self.get_primary();
         if (state.whole_file) |buf| {
             if (buf.items.len == 0) {
                 std.log.err("filter: no output from filter", .{});
-                return;
+                return self.save_after_filter();
             }
             const unchanged = std.mem.eql(u8, buffer.store_to_string_cached(root, try self.buf_eol_mode()), buf.items);
             if (unchanged) {
@@ -9534,11 +9528,20 @@ pub const Editor = struct {
         }
         self.clamp(now);
         self.need_render();
-        if (self.need_save_after_filter) |info| {
-            const then_msg = if (info.then) |then| try self.then_message(then.cmd, then.args) else null;
-            defer if (then_msg) |msg| self.allocator.free(msg.bytes);
-            try self.save_overwrite(then_msg, info.overwrite);
-        }
+        try self.save_after_filter();
+    }
+
+    fn save_after_filter(self: *Self) !void {
+        const info = self.need_save_after_filter orelse return;
+        self.need_save_after_filter = null;
+        defer if (info.then) |msg| self.allocator.free(msg.bytes);
+        try self.save_overwrite(info.then, info.overwrite);
+    }
+
+    fn clear_save_after_filter(self: *Self) void {
+        const info = self.need_save_after_filter orelse return;
+        if (info.then) |msg| self.allocator.free(msg.bytes);
+        self.need_save_after_filter = null;
     }
 
     fn filter_edit_set(self: *Self, buffer: *Buffer, root: Buffer.Root, output: []const u8) !?[]const u8 {
@@ -9556,6 +9559,7 @@ pub const Editor = struct {
     }
 
     fn filter_deinit(self: *Self) void {
+        self.clear_save_after_filter();
         const state = if (self.filter_) |*s| s else return;
         if (state.arg0) |arg0| self.allocator.free(arg0);
         if (state.whole_file) |*buf| buf.deinit(self.allocator);
