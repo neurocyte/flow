@@ -820,6 +820,49 @@ fn shiftMarksUp(self: *Screen, top: u32, bottom: u32, n: u32) void {
     }
 }
 
+fn markKey(row: usize, col: usize) u64 {
+    return (@as(u64, @intCast(row)) << 16) | @as(u64, @intCast(col));
+}
+
+fn collapseMarks(self: *Screen, at_row: usize, at_col: usize, through_row: usize, through_col: usize) void {
+    const marks = self.prompt_marks.items;
+    const at = markKey(at_row, at_col);
+    const through = markKey(through_row, through_col);
+    var first: usize = 0;
+    while (first < marks.len and markKey(marks[first].row, marks[first].col) < at) first += 1;
+    var end = first;
+    var moved = false;
+    while (end < marks.len and markKey(marks[end].row, marks[end].col) <= through) : (end += 1) {
+        if (markKey(marks[end].row, marks[end].col) == at) continue;
+        marks[end].row = @intCast(at_row);
+        marks[end].col = @intCast(at_col);
+        moved = true;
+    }
+    if (!moved) return;
+
+    var output: ?usize = null;
+    var prompt: ?usize = null;
+    var input: ?usize = null;
+    for (marks[first..end], first..) |mark, i| switch (mark.kind) {
+        .output_start, .output_end => output = i,
+        .prompt_start => prompt = i,
+        .input_start => input = i,
+    };
+    if (prompt) |p| if (output) |o| if (p < o) {
+        prompt = null;
+    };
+    if (input) |i| if ((output != null and i < output.?) or (prompt != null and i < prompt.?)) {
+        input = null;
+    };
+    var keep: [3]PromptMark = undefined;
+    var n: usize = 0;
+    for ([_]?usize{ output, prompt, input }) |idx| if (idx) |i| {
+        keep[n] = marks[i];
+        n += 1;
+    };
+    self.prompt_marks.replaceRangeAssumeCapacity(first, end - first, keep[0..n]);
+}
+
 /// Append the trimmed plain-text contents of `row` of `self.buf` to `out`,
 /// where `row` is an absolute index in `self.buf` (0 is the oldest history
 /// row, `visible_top + height` is one past the bottom of the viewport).
@@ -1476,6 +1519,7 @@ pub fn eraseBelow(self: *Screen) void {
     while (i < end) : (i += 1) {
         self.buf[i].erase(self.allocator, self.cursor.style.bg);
     }
+    self.collapseMarks(self.visible_top + self.cursor.row, self.cursor.col, self.visible_top + self.height -| 1, std.math.maxInt(u16));
 }
 
 pub fn eraseAbove(self: *Screen) void {
@@ -1487,6 +1531,7 @@ pub fn eraseAbove(self: *Screen) void {
     while (i < end) : (i += 1) {
         self.buf[i].erase(self.allocator, self.cursor.style.bg);
     }
+    self.collapseMarks(self.visible_top, 0, self.visible_top + self.cursor.row, self.cursor.col);
 }
 
 pub fn eraseAll(self: *Screen) void {
@@ -1495,6 +1540,7 @@ pub fn eraseAll(self: *Screen) void {
     while (i < end) : (i += 1) {
         self.buf[i].erase(self.allocator, self.cursor.style.bg);
     }
+    self.collapseMarks(self.visible_top, 0, self.visible_top + self.height -| 1, std.math.maxInt(u16));
 }
 
 pub fn deleteCharacters(self: *Screen, n: usize) !void {
@@ -2121,4 +2167,160 @@ test "index at the bottom of a scrolling region scrolls only the region" {
     try screen.index();
     try std.testing.expectEqualStrings("134 5", testRows(&screen, &buf));
     try std.testing.expectEqual(3, screen.cursor.row);
+}
+
+fn expectMarksSorted(screen: *const Screen) !void {
+    const marks = screen.prompt_marks.items;
+    for (1..marks.len) |i|
+        try std.testing.expect(markKey(marks[i - 1].row, marks[i - 1].col) <= markKey(marks[i].row, marks[i].col));
+}
+
+fn testMark(screen: *Screen, row: u16, col: u16, kind: PromptMarkKind, exit_code: ?i32) !void {
+    screen.cursor.row = row;
+    screen.cursor.col = col;
+    try screen.addPromptMark(screen.allocator, kind, exit_code, .none);
+}
+
+fn expectMark(mark: PromptMark, kind: PromptMarkKind, row: u32, col: u16) !void {
+    try std.testing.expectEqual(kind, mark.kind);
+    try std.testing.expectEqual(row, mark.row);
+    try std.testing.expectEqual(col, mark.col);
+}
+
+test "eraseAll collapses the marks so the next prompt's marks stay in order" {
+    const alloc = std.testing.allocator;
+    var screen = try Screen.init(alloc, 10, 5);
+    defer screen.deinit(alloc);
+    try testMark(&screen, 1, 0, .prompt_start, null);
+    try testMark(&screen, 1, 2, .input_start, null);
+    try testMark(&screen, 2, 0, .output_start, null);
+    try testMark(&screen, 3, 0, .output_end, 0);
+
+    screen.cursor.row = 0;
+    screen.cursor.col = 0;
+    screen.eraseAll();
+    try std.testing.expectEqual(1, screen.prompt_marks.items.len);
+    try expectMark(screen.prompt_marks.items[0], .output_end, 0, 0);
+
+    try screen.addPromptMark(alloc, .prompt_start, null, .none);
+    try printAll(&screen, "$ ");
+    try screen.addPromptMark(alloc, .input_start, null, .none);
+    try expectMarksSorted(&screen);
+
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    try screen.encodeRows(&out.writer, 0, 1);
+    try std.testing.expectEqualStrings("\x1b]133;D;0\x1b\\\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\", out.written());
+}
+
+test "eraseBelow keeps the marks at the cursor and moves the later ones to it" {
+    const alloc = std.testing.allocator;
+    var screen = try Screen.init(alloc, 10, 5);
+    defer screen.deinit(alloc);
+    try testMark(&screen, 1, 0, .prompt_start, null);
+    try testMark(&screen, 1, 2, .input_start, null);
+    screen.eraseBelow();
+    try std.testing.expectEqual(2, screen.prompt_marks.items.len);
+    try expectMark(screen.prompt_marks.items[0], .prompt_start, 1, 0);
+    try expectMark(screen.prompt_marks.items[1], .input_start, 1, 2);
+
+    try testMark(&screen, 2, 0, .output_start, null);
+    try testMark(&screen, 3, 0, .output_end, 1);
+    screen.cursor.row = 1;
+    screen.cursor.col = 5;
+    screen.eraseBelow();
+    try std.testing.expectEqual(3, screen.prompt_marks.items.len);
+    try expectMark(screen.prompt_marks.items[0], .prompt_start, 1, 0);
+    try expectMark(screen.prompt_marks.items[1], .input_start, 1, 2);
+    try expectMark(screen.prompt_marks.items[2], .output_end, 1, 5);
+    try std.testing.expectEqual(@as(?i32, 1), screen.prompt_marks.items[2].exit_code);
+}
+
+test "eraseAbove moves the marks up to the cursor to the screen start" {
+    const alloc = std.testing.allocator;
+    var screen = try Screen.init(alloc, 10, 5);
+    defer screen.deinit(alloc);
+    try testMark(&screen, 1, 0, .output_start, null);
+    try testMark(&screen, 1, 3, .output_end, 2);
+    try testMark(&screen, 2, 0, .prompt_start, null);
+    try testMark(&screen, 2, 2, .input_start, null);
+    screen.cursor.row = 2;
+    screen.cursor.col = 1;
+    screen.eraseAbove();
+    try expectMarksSorted(&screen);
+    try std.testing.expectEqual(3, screen.prompt_marks.items.len);
+    try expectMark(screen.prompt_marks.items[0], .output_end, 0, 0);
+    try expectMark(screen.prompt_marks.items[1], .prompt_start, 0, 0);
+    try expectMark(screen.prompt_marks.items[2], .input_start, 2, 2);
+    const prompt = screen.currentPrompt().?;
+    try std.testing.expectEqual(@as(u16, 2), prompt.input.?.col);
+    try std.testing.expectEqual(ShellState{ .at_prompt_with_input = .{ .last_exit_code = 2 } }, screen.shellState());
+}
+
+test "repeated clears keep a bounded number of marks" {
+    const alloc = std.testing.allocator;
+    var screen = try Screen.init(alloc, 10, 5);
+    defer screen.deinit(alloc);
+    for (0..10) |_| {
+        screen.cursor.row = 0;
+        screen.cursor.col = 0;
+        screen.eraseAll();
+        try std.testing.expect(screen.prompt_marks.items.len <= 3);
+        try testMark(&screen, 0, 0, .prompt_start, null);
+        try testMark(&screen, 0, 2, .input_start, null);
+        try testMark(&screen, 1, 0, .output_start, null);
+        try testMark(&screen, 2, 0, .output_end, 0);
+        try expectMarksSorted(&screen);
+    }
+    for (0..10) |_| {
+        screen.eraseAll();
+        try std.testing.expect(screen.prompt_marks.items.len <= 3);
+        try testMark(&screen, 0, 0, .prompt_start, null);
+        try testMark(&screen, 0, 2, .input_start, null);
+        try expectMarksSorted(&screen);
+    }
+}
+
+test "collapsing marks keeps the shell state" {
+    const alloc = std.testing.allocator;
+    const seqs = [_][]const u8{ "ABCD", "ABCDA", "ABCDAB", "ABC", "ABAB", "BA", "DADB", "CDCB", "AB", "DCDA" };
+    for (seqs) |seq| {
+        var screen = try Screen.init(alloc, 10, 12);
+        defer screen.deinit(alloc);
+        for (seq, 1..) |c, row| {
+            const kind: PromptMarkKind = switch (c) {
+                'A' => .prompt_start,
+                'B' => .input_start,
+                'C' => .output_start,
+                else => .output_end,
+            };
+            try testMark(&screen, @intCast(row), 0, kind, if (c == 'D') @intCast(row) else null);
+        }
+        const state = screen.shellState();
+        const exit_code = screen.lastExitCode();
+        const prompt = screen.currentPrompt();
+        screen.eraseAll();
+        try std.testing.expect(screen.prompt_marks.items.len <= 3);
+        try std.testing.expectEqual(state, screen.shellState());
+        try std.testing.expectEqual(exit_code, screen.lastExitCode());
+        const after = screen.currentPrompt();
+        try std.testing.expectEqual(prompt == null, after == null);
+        if (prompt) |p| try std.testing.expectEqual(p.input == null, after.?.input == null);
+    }
+}
+
+test "erases do not move marks in the history" {
+    const alloc = std.testing.allocator;
+    var screen = try Screen.initScrollback(alloc, 5, 2, 10);
+    defer screen.deinit(alloc);
+    try testMark(&screen, 0, 0, .prompt_start, null);
+    screen.cursor.row = 1;
+    try screen.index();
+    try screen.index();
+    try std.testing.expectEqual(2, screen.visible_top);
+    try testMark(&screen, 1, 0, .output_start, null);
+    screen.eraseAll();
+    try std.testing.expectEqual(2, screen.prompt_marks.items.len);
+    try expectMark(screen.prompt_marks.items[0], .prompt_start, 0, 0);
+    try expectMark(screen.prompt_marks.items[1], .output_start, 2, 0);
 }

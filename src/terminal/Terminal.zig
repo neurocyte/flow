@@ -2959,3 +2959,18 @@ test "resize keeps the selection only for height changes on the primary screen" 
         if (case.kept) try std.testing.expectEqual(case.watch, t.term.selection.range.?);
     }
 }
+
+test "prompt marks after a clear survive a reflowing resize" {
+    var t: TestTerminal = undefined;
+    try t.init(6);
+    defer t.deinit();
+    const cmd = "\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\ls\r\n\x1b]133;C\x1b\\out\r\n\x1b]133;D;0\x1b\\";
+    try t.feed(cmd ++ cmd);
+    try t.feed("\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\clear\r\n\x1b]133;C\x1b\\\x1b[H\x1b[2J");
+    try t.feed("\x1b]133;D;0\x1b\\\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\");
+    try std.testing.expectEqual(Screen.ShellState{ .at_prompt_with_input = .{ .last_exit_code = 0 } }, t.term.shellState());
+    try t.term.resize(.{ .rows = 6, .cols = 8, .x_pixel = 0, .y_pixel = 0 }, true);
+    try std.testing.expectEqual(Screen.ShellState{ .at_prompt_with_input = .{ .last_exit_code = 0 } }, t.term.shellState());
+    const prompt = t.term.back_screen_pri.currentPrompt().?;
+    try std.testing.expectEqual(@as(u16, 2), prompt.input.?.col);
+}
