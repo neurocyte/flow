@@ -1126,7 +1126,7 @@ pub fn index(self: *Screen) !void {
                 cell.erase(self.allocator, self.cursor.style.bg);
             }
         } else {
-            try self.deleteLine(1);
+            try self.scrollUp(1);
         }
         return;
     }
@@ -1345,7 +1345,7 @@ pub fn eraseLine(self: *Screen) void {
     }
 }
 
-/// delete n lines from the bottom of the scrolling region
+/// delete n lines at the cursor, pulling up the lines below it in the scrolling region
 pub fn deleteLine(self: *Screen, n: usize) !void {
     if (n == 0) return;
 
@@ -1358,7 +1358,7 @@ pub fn deleteLine(self: *Screen, n: usize) !void {
     const cnt = @min(self.scrolling_region.bottom - self.cursor.row + 1, n);
     const stride = (self.width) * cnt;
 
-    var row: usize = self.scrolling_region.top;
+    var row: usize = self.cursor.row;
     while (row <= self.scrolling_region.bottom) : (row += 1) {
         var col: usize = self.scrolling_region.left;
         while (col <= self.scrolling_region.right) : (col += 1) {
@@ -1370,12 +1370,12 @@ pub fn deleteLine(self: *Screen, n: usize) !void {
         }
     }
 
-    const sr_top: u32 = @intCast(self.visible_top + self.scrolling_region.top);
+    const sr_top: u32 = @intCast(self.visible_top + self.cursor.row);
     const sr_bottom: u32 = @intCast(self.visible_top + self.scrolling_region.bottom);
     self.shiftMarksUp(sr_top, sr_bottom, @intCast(cnt));
 }
 
-/// insert n lines at the top of the scrolling region
+/// insert n lines at the cursor, pushing down the lines below it in the scrolling region
 pub fn insertLine(self: *Screen, n: usize) !void {
     if (n == 0) return;
 
@@ -1383,12 +1383,11 @@ pub fn insertLine(self: *Screen, n: usize) !void {
     // Don't insert if outside scroll region
     if (!self.withinScrollingRegion()) return;
 
-    const adjusted_n = @min(self.scrolling_region.bottom - self.cursor.row, n);
-    if (adjusted_n == 0) return;
+    const adjusted_n = @min(self.scrolling_region.bottom - self.cursor.row + 1, n);
     const stride = (self.width) * adjusted_n;
 
     var row: usize = self.scrolling_region.bottom;
-    while (row >= self.scrolling_region.top + adjusted_n) : (row -|= 1) {
+    while (row >= self.cursor.row + adjusted_n) : (row -|= 1) {
         var col: usize = self.scrolling_region.left;
         while (col <= self.scrolling_region.right) : (col += 1) {
             const i = self.rowIndex(row, col);
@@ -1396,8 +1395,8 @@ pub fn insertLine(self: *Screen, n: usize) !void {
         }
     }
 
-    row = self.scrolling_region.top;
-    while (row < self.scrolling_region.top + adjusted_n) : (row += 1) {
+    row = self.cursor.row;
+    while (row < self.cursor.row + adjusted_n) : (row += 1) {
         var col: usize = self.scrolling_region.left;
         while (col <= self.scrolling_region.right) : (col += 1) {
             const i = self.rowIndex(row, col);
@@ -1473,6 +1472,21 @@ pub fn reverseIndex(self: *Screen) !void {
         self.cursorUp(1)
     else
         try self.scrollDown(1);
+}
+
+/// scroll the scrolling region up by n lines, without adding them to the history
+pub fn scrollUp(self: *Screen, n: usize) !void {
+    const cur_row = self.cursor.row;
+    const cur_col = self.cursor.col;
+    const wrap = self.cursor.pending_wrap;
+    defer {
+        self.cursor.row = cur_row;
+        self.cursor.col = cur_col;
+        self.cursor.pending_wrap = wrap;
+    }
+    self.cursor.col = self.scrolling_region.left;
+    self.cursor.row = self.scrolling_region.top;
+    try self.deleteLine(n);
 }
 
 pub fn scrollDown(self: *Screen, n: usize) !void {
@@ -1988,4 +2002,61 @@ test "deinit after a vertical shrink frees hyperlinks below the viewport" {
     screen.cursor.uri.clearRetainingCapacity();
     screen.cursor.row = 0;
     screen.resizeVertical(alloc, 2);
+}
+
+fn testRows(screen: *const Screen, buf: []u8) []const u8 {
+    for (0..screen.height) |r| {
+        const bytes = screen.buf[screen.rowIndex(r, 0)].char.bytes();
+        buf[r] = if (bytes.len == 0) ' ' else bytes[0];
+    }
+    return buf[0..screen.height];
+}
+
+fn testScreen(alloc: std.mem.Allocator) !Screen {
+    var screen = try Screen.init(alloc, 4, 5);
+    for ("12345", 0..) |ch, r| {
+        screen.cursor.row = @intCast(r);
+        screen.cursor.col = 0;
+        try screen.print(&.{ch}, 1, false, false);
+    }
+    return screen;
+}
+
+test "deleteLine removes lines at the cursor row" {
+    const alloc = std.testing.allocator;
+    var screen = try testScreen(alloc);
+    defer screen.deinit(alloc);
+    var buf: [5]u8 = undefined;
+    screen.cursor.row = 2;
+    try screen.deleteLine(1);
+    try std.testing.expectEqualStrings("1245 ", testRows(&screen, &buf));
+    screen.cursor.row = 1;
+    try screen.deleteLine(9);
+    try std.testing.expectEqualStrings("1    ", testRows(&screen, &buf));
+}
+
+test "insertLine inserts lines at the cursor row" {
+    const alloc = std.testing.allocator;
+    var screen = try testScreen(alloc);
+    defer screen.deinit(alloc);
+    var buf: [5]u8 = undefined;
+    screen.cursor.row = 2;
+    try screen.insertLine(1);
+    try std.testing.expectEqualStrings("12 34", testRows(&screen, &buf));
+    screen.cursor.row = 4;
+    try screen.insertLine(1);
+    try std.testing.expectEqualStrings("12 3 ", testRows(&screen, &buf));
+}
+
+test "index at the bottom of a scrolling region scrolls only the region" {
+    const alloc = std.testing.allocator;
+    var screen = try testScreen(alloc);
+    defer screen.deinit(alloc);
+    var buf: [5]u8 = undefined;
+    screen.scrolling_region.top = 1;
+    screen.scrolling_region.bottom = 3;
+    screen.cursor.row = 3;
+    try screen.index();
+    try std.testing.expectEqualStrings("134 5", testRows(&screen, &buf));
+    try std.testing.expectEqual(3, screen.cursor.row);
 }

@@ -1518,17 +1518,7 @@ pub fn processOutput(self: *Terminal, parser: *Parser, data: []const u8, context
                     'S' => {
                         var iter = seq.iterator(u16);
                         const n = iter.next() orelse 1;
-                        const cur_row = self.back_screen.cursor.row;
-                        const cur_col = self.back_screen.cursor.col;
-                        const wrap = self.back_screen.cursor.pending_wrap;
-                        defer {
-                            self.back_screen.cursor.row = cur_row;
-                            self.back_screen.cursor.col = cur_col;
-                            self.back_screen.cursor.pending_wrap = wrap;
-                        }
-                        self.back_screen.cursor.col = self.back_screen.scrolling_region.left;
-                        self.back_screen.cursor.row = self.back_screen.scrolling_region.top;
-                        try self.back_screen.deleteLine(n);
+                        try self.back_screen.scrollUp(n);
                     },
                     // Scroll Down
                     'T' => {
