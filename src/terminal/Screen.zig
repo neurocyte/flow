@@ -806,18 +806,15 @@ pub fn rowIsBlank(self: *const Screen, row: usize) bool {
 
 fn shiftMarksUp(self: *Screen, top: u32, bottom: u32, n: u32) void {
     if (n == 0 or top > bottom) return;
-    var i: usize = 0;
-    while (i < self.prompt_marks.items.len) {
-        const r = self.prompt_marks.items[i].row;
-        if (r >= top and r < top + n) {
-            _ = self.prompt_marks.orderedRemove(i);
-        } else if (r >= top + n and r <= bottom) {
-            self.prompt_marks.items[i].row = r - n;
-            i += 1;
-        } else {
-            i += 1;
-        }
+    var dst: usize = 0;
+    for (self.prompt_marks.items) |mark| {
+        var shifted = mark;
+        if (shifted.row >= top and shifted.row < top + n) continue;
+        if (shifted.row >= top + n and shifted.row <= bottom) shifted.row -= n;
+        self.prompt_marks.items[dst] = shifted;
+        dst += 1;
     }
+    self.prompt_marks.shrinkRetainingCapacity(dst);
 }
 
 fn markKey(row: usize, col: usize) u64 {
@@ -1207,7 +1204,7 @@ pub fn print(
     self.buf[i].wrapped = false;
 
     if (wrap and self.cursor.col >= self.width - 1) self.cursor.pending_wrap = true;
-    self.cursor.col += width;
+    self.cursor.col +|= width;
 }
 
 /// IND
@@ -1412,12 +1409,12 @@ pub fn cursorDown(self: *Screen, n: usize) void {
     if (self.withinScrollingRegion())
         self.cursor.row = @min(
             self.scrolling_region.bottom,
-            self.cursor.row + n,
+            self.cursor.row +| n,
         )
     else
         self.cursor.row = @min(
             self.height -| 1,
-            self.cursor.row + n,
+            self.cursor.row +| n,
         );
 }
 
@@ -1425,11 +1422,9 @@ pub fn cursorDown(self: *Screen, n: usize) void {
 /// Erasing stops at the end of the line; it never runs on into the next row.
 pub fn eraseCharacters(self: *Screen, n: usize) void {
     self.cursor.pending_wrap = false;
-    const last = @min(@as(usize, self.cursor.col) + n, @as(usize, self.width));
     const start = self.rowIndex(self.cursor.row, self.cursor.col);
-    const end = self.rowIndex(self.cursor.row, last);
-    var i = start;
-    while (i < end) : (i += 1) {
+    const end = self.rowIndex(self.cursor.row, @min(self.cursor.col +| n, self.width));
+    for (start..end) |i| {
         self.buf[i].erase(self.allocator, self.cursor.style.bg);
     }
 }
@@ -1438,8 +1433,7 @@ pub fn eraseRight(self: *Screen) void {
     self.cursor.pending_wrap = false;
     const start = self.rowIndex(self.cursor.row, self.cursor.col);
     const end = self.rowIndex(self.cursor.row, self.width);
-    var i = start;
-    while (i < end) : (i += 1) {
+    for (start..end) |i| {
         self.buf[i].erase(self.allocator, self.cursor.style.bg);
     }
 }
@@ -1447,9 +1441,8 @@ pub fn eraseRight(self: *Screen) void {
 pub fn eraseLeft(self: *Screen) void {
     self.cursor.pending_wrap = false;
     const start = self.rowIndex(self.cursor.row, 0);
-    const end = self.rowIndex(self.cursor.row, @min(@as(usize, self.cursor.col) + 1, self.width));
-    var i = start;
-    while (i < end) : (i += 1) {
+    const end = self.rowIndex(self.cursor.row, @min(self.cursor.col +| 1, self.width));
+    for (start..end) |i| {
         self.buf[i].erase(self.allocator, self.cursor.style.bg);
     }
 }
@@ -1458,8 +1451,7 @@ pub fn eraseLine(self: *Screen) void {
     self.cursor.pending_wrap = false;
     const start = self.rowIndex(self.cursor.row, 0);
     const end = self.rowIndex(self.cursor.row, self.width);
-    var i = start;
-    while (i < end) : (i += 1) {
+    for (start..end) |i| {
         self.buf[i].erase(self.allocator, self.cursor.style.bg);
     }
 }
@@ -1534,8 +1526,7 @@ pub fn eraseBelow(self: *Screen) void {
     // erase all cells from the row below cursor to the bottom of the visible area
     const start = self.rowIndex(self.cursor.row + 1, 0);
     const end = self.rowIndex(self.height, 0);
-    var i = start;
-    while (i < end) : (i += 1) {
+    for (start..end) |i| {
         self.buf[i].erase(self.allocator, self.cursor.style.bg);
     }
     self.collapseMarks(self.visible_top + self.cursor.row, self.cursor.col, self.visible_top + self.height -| 1, std.math.maxInt(u16));
@@ -1546,17 +1537,15 @@ pub fn eraseAbove(self: *Screen) void {
     // erase from the top of the visible area up to (but not including) cursor row
     const start = self.rowIndex(0, 0);
     const end = self.rowIndex(self.cursor.row, 0);
-    var i = start;
-    while (i < end) : (i += 1) {
+    for (start..end) |i| {
         self.buf[i].erase(self.allocator, self.cursor.style.bg);
     }
     self.collapseMarks(self.visible_top, 0, self.visible_top + self.cursor.row, self.cursor.col);
 }
 
 pub fn eraseAll(self: *Screen) void {
-    var i = self.rowIndex(0, 0);
     const end = self.rowIndex(self.height, 0);
-    while (i < end) : (i += 1) {
+    for (self.rowIndex(0, 0)..end) |i| {
         self.buf[i].erase(self.allocator, self.cursor.style.bg);
     }
     self.collapseMarks(self.visible_top, 0, self.visible_top + self.height -| 1, std.math.maxInt(u16));
