@@ -71,6 +71,7 @@ fn init(io: std.Io, allocator: std.mem.Allocator, cmd_argv: []const []const u8, 
         .{
             .winsize = winsize_for(rows, cols),
             .scrollback_bytes = @as(usize, tui.config().terminal_scrollback_mb) << 20,
+            .clear_scrollback = tui.config().terminal_clear_scrollback,
             .frame_time_us = tui.get_frame_time(),
             .input_delay_us = @as(u64, tui.config().terminal_input_delay_ms) * std.time.us_per_ms,
             .initial_working_directory = working_directory orelse blk: {

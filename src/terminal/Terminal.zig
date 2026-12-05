@@ -60,6 +60,7 @@ const log = std.log.scoped(.terminal);
 
 pub const Options = struct {
     scrollback_bytes: usize = 8 << 20,
+    clear_scrollback: bool = true,
     frame_time_us: u64 = std.time.us_per_s / 60,
     /// delay publishing new output so bursts coalesce into frames
     /// this gives an automatic synchronized update effect and reduces flicker
@@ -151,6 +152,7 @@ pub const InputEvent = union(enum) {
 io: std.Io,
 allocator: std.mem.Allocator,
 scrollback_bytes: usize,
+clear_scrollback: bool,
 
 pty: Pty,
 pty_writer: std.Io.File.Writer,
@@ -302,6 +304,7 @@ pub fn init(
             pty.pty.writerStreaming(io, write_buf),
         .cmd = cmd,
         .scrollback_bytes = opts.scrollback_bytes,
+        .clear_scrollback = opts.clear_scrollback,
         .frames = try .init(allocator, opts.winsize.cols, opts.winsize.rows),
         .frame_time_us = opts.frame_time_us,
         .input_delay_us = opts.input_delay_us,
@@ -1481,10 +1484,12 @@ pub fn processOutput(self: *Terminal, parser: *Parser, data: []const u8, context
                                 self.invalidateSelection();
                             },
                             3 => {
-                                self.back_screen_pri.clearHistory(self.allocator);
-                                self.invalidateSelection();
-                                self.setScrollOffset(0);
-                                self.dropColdView();
+                                if (self.clear_scrollback) {
+                                    self.back_screen_pri.clearHistory(self.allocator);
+                                    self.invalidateSelection();
+                                    self.setScrollOffset(0);
+                                    self.dropColdView();
+                                }
                             },
                             else => {},
                         }
