@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const tp = @import("thespian");
 const cbor = @import("cbor");
 const remote = @import("remote");
@@ -93,8 +94,8 @@ test "rc_server: request is relayed to the parent and remote control messages ar
     var ctx = try tp.context.init(allocator, .{});
     defer ctx.deinit();
 
-    var path_buf: [64]u8 = undefined;
-    const path = try std.fmt.bufPrintSentinel(&path_buf, "/tmp/flow_rc_test_{d}.sock", .{std.c.getpid()}, 0);
+    const path = try socket_path(allocator, "flow_rc_test_{d}.sock", .{get_pid()});
+    defer allocator.free(path);
 
     var success = false;
     var exit_handler = tp.make_exit_handler(&success, struct {
@@ -131,7 +132,22 @@ fn send_reply(piid: tp.piid, id: u64, payload: anytype) !void {
 }
 
 fn socket_file_exists(path: [:0]const u8) bool {
-    return std.c.access(path, 0) == 0;
+    std.Io.Dir.accessAbsolute(std.testing.io, path, .{}) catch return false;
+    return true;
+}
+
+fn get_pid() u32 {
+    return switch (builtin.os.tag) {
+        .windows => std.os.windows.GetCurrentProcessId(),
+        else => @intCast(std.c.getpid()),
+    };
+}
+
+fn socket_path(allocator: std.mem.Allocator, comptime name: []const u8, args: anytype) ![:0]const u8 {
+    if (builtin.os.tag != .windows) return std.fmt.allocPrintSentinel(allocator, "/tmp/" ++ name, args, 0);
+    const temp = try std.testing.environ.getAlloc(allocator, "TEMP");
+    defer allocator.free(temp);
+    return std.fmt.allocPrintSentinel(allocator, "{s}\\" ++ name, .{temp} ++ args, 0);
 }
 
 const ClientTest = struct {
@@ -257,8 +273,8 @@ fn run_client_test(scenario: ClientTest.Scenario) !void {
     var ctx = try tp.context.init(allocator, .{});
     defer ctx.deinit();
 
-    var path_buf: [104]u8 = undefined;
-    const path = try std.fmt.bufPrintSentinel(&path_buf, "/tmp/flow_rc_client_test_{d}_{t}.sock", .{ std.c.getpid(), scenario }, 0);
+    const path = try socket_path(allocator, "flow_rc_client_test_{d}_{t}.sock", .{ get_pid(), scenario });
+    defer allocator.free(path);
 
     var status_buf: [128]u8 = undefined;
     var status: []const u8 = "";
