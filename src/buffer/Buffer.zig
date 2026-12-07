@@ -97,6 +97,7 @@ retired_loads: std.ArrayList(RetiredLoad) = .empty,
 file_path_buf: std.ArrayList(u8) = .empty,
 last_save: ?Root = null,
 file_exists: bool = true,
+disk_hash: ?EditSet.Hash = null, // of the file content as last read or written
 file_state: FileState = .in_sync,
 file_eol_mode: EolMode = .lf,
 last_save_eol_mode: EolMode = .lf,
@@ -1810,9 +1811,10 @@ pub fn reset_from_string_and_update(self: *Self, s: []const u8, now: std.Io.Time
     self.mtime = now.toMilliseconds();
 }
 
-pub fn reloaded(self: *Self, eol_mode: EolMode, now: std.Io.Timestamp) void {
+pub fn reloaded(self: *Self, eol_mode: EolMode, disk_hash: ?EditSet.Hash, now: std.Io.Timestamp) void {
     self.last_save = self.root;
     self.file_exists = true;
+    self.disk_hash = disk_hash;
     self.file_state = .in_sync;
     self.file_eol_mode = eol_mode;
     self.file_utf8_sanitized = false;
@@ -1845,10 +1847,12 @@ pub fn load_from_owned_bytes_and_update(self: *Self, file_path: []const u8, byte
 
     var eol_mode: EolMode = .lf;
     var utf8_sanitized: bool = false;
+    const disk_hash = if (file_exists) EditSet.hash(bytes) else null;
     self.root = try self.load_owned_timed(bytes, &eol_mode, &utf8_sanitized, &timing);
     self.set_file_path(file_path);
     self.last_save = self.root;
     self.file_exists = file_exists;
+    self.disk_hash = disk_hash;
     self.file_state = .in_sync;
     self.file_eol_mode = eol_mode;
     self.file_utf8_sanitized = utf8_sanitized;
@@ -1859,10 +1863,11 @@ pub fn load_from_owned_bytes_and_update(self: *Self, file_path: []const u8, byte
     log_load(wall, file_path, &timing);
 }
 
-pub fn mark_saved(self: *Self, root: Root, eol_mode: EolMode) void {
+pub fn mark_saved(self: *Self, root: Root, eol_mode: EolMode, disk_hash: EditSet.Hash) void {
     self.last_save = root;
     self.last_save_eol_mode = eol_mode;
     self.file_exists = true;
+    self.disk_hash = disk_hash;
     self.file_state = .in_sync;
     self.file_utf8_sanitized = false;
 }

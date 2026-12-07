@@ -115,6 +115,7 @@ const PendingSave = struct {
     prepare_us: i64,
     start_us: i64,
     bytes: usize,
+    disk_hash: EditSet.Hash,
 
     fn deinit(self: *PendingSave, allocator: std.mem.Allocator) void {
         self.stream.deinit();
@@ -399,7 +400,7 @@ fn apply_reload_edit_set(self: *Self, pending: *PendingLoad, edit_set: []const u
         .crlf => .crlf,
     };
     if (reload_of.reason == .compare)
-        return self.compare_done(buffer, reload_of, EditSet.is_empty(.{ .bytes = edit_set }) and eol_mode == buffer.file_eol_mode);
+        return self.compare_done(buffer, reload_of, EditSet.is_empty(.{ .bytes = edit_set }) and eol_mode == buffer.file_eol_mode, result_hash(edit_set));
     if (reload_of.reason == .open) buffer.hidden = false;
     self.update_shown(buffer);
     if (buffer.root != reload_of.root)
@@ -415,17 +416,22 @@ fn apply_reload_edit_set(self: *Self, pending: *PendingLoad, edit_set: []const u
         buffer.redetect_indent_size();
     }
     applier.reloaded(applier.ctx, buffer);
-    buffer.reloaded(eol_mode, now);
+    buffer.reloaded(eol_mode, result_hash(edit_set), now);
     buffer.update_last_used_time(now);
     self.notify(buffer, "reloaded", .{});
     if (reload_of.reason == .external)
         log.info("reloaded {s} from disk", .{pending.file_path});
 }
 
-fn compare_done(_: *Self, buffer: *Buffer, reload_of: Reload, same: bool) void {
+fn result_hash(edit_set: []const u8) ?EditSet.Hash {
+    const iter = EditSet.Iterator.init(.{ .bytes = edit_set }) catch return null;
+    return iter.tail.result_hash;
+}
+
+fn compare_done(_: *Self, buffer: *Buffer, reload_of: Reload, same: bool, disk_hash: ?EditSet.Hash) void {
     if (reload_of.state == .superseded) return; // finish_load compares again
     if (same and buffer.root == reload_of.root) {
-        buffer.reloaded(buffer.file_eol_mode, get_now());
+        buffer.reloaded(buffer.file_eol_mode, disk_hash, get_now());
         log.info("{s} matches the file on disk", .{buffer.get_file_path()});
         return;
     }
@@ -443,7 +449,7 @@ fn apply_load(self: *Self, pending: *PendingLoad, bytes: []u8, exists: bool) !?*
         if (reload_of.reason == .compare) {
             defer self.allocator.free(bytes);
             self.compare_done(buffer, reload_of, exists and buffer.root == reload_of.root and
-                std.mem.eql(u8, bytes, buffer.store_to_string_cached(buffer.root, buffer.file_eol_mode)));
+                std.mem.eql(u8, bytes, buffer.store_to_string_cached(buffer.root, buffer.file_eol_mode)), if (exists) EditSet.hash(bytes) else null);
             return null;
         }
         if (reload_of.reason == .open) buffer.hidden = false;
@@ -702,6 +708,11 @@ fn save_in_group(self: *Self, buffer: *Buffer, options: SaveOptions, group: ?usi
     const root = buffer.root;
     const eol_mode = buffer.file_eol_mode;
     const content = buffer.store_to_string_cached(root, eol_mode);
+    const disk_hash = buffer.content_hash();
+    const expect: FileStore.Expect = switch (options.overwrite) {
+        .force => .any,
+        .check => self.expected_on_disk(buffer),
+    };
     const prepare_us = started.durationTo(get_now()).toMicroseconds();
 
     const file_path = try self.allocator.dupe(u8, buffer.get_file_path());
@@ -711,7 +722,7 @@ fn save_in_group(self: *Self, buffer: *Buffer, options: SaveOptions, group: ?usi
 
     const id = self.new_request_id();
     const stream_started: std.Io.Timestamp = get_now();
-    var stream = try FileStore.WriteStream.start(&file_store, self.allocator, id, abs_path, content, .{ .retain_symlinks = Buffer.retain_symlinks });
+    var stream = try FileStore.WriteStream.start(&file_store, self.allocator, id, abs_path, content, .{ .retain_symlinks = Buffer.retain_symlinks, .expect = expect });
     const start_us = stream_started.durationTo(get_now()).toMicroseconds();
     errdefer {
         stream.abort(&file_store);
@@ -739,10 +750,20 @@ fn save_in_group(self: *Self, buffer: *Buffer, options: SaveOptions, group: ?usi
         .prepare_us = prepare_us,
         .start_us = start_us,
         .bytes = content.len,
+        .disk_hash = disk_hash,
     });
     if (group) |g| if (self.save_groups.getPtr(g)) |save_group| {
         save_group.remaining += 1;
     };
+}
+
+fn expected_on_disk(self: *Self, buffer: *Buffer) FileStore.Expect {
+    var it = self.saves.valueIterator();
+    while (it.next()) |pending|
+        if (pending.buffer == buffer.to_ref() and pending.stream.committed)
+            return .{ .hash = pending.disk_hash };
+    if (!buffer.file_exists) return .absent;
+    return if (buffer.disk_hash) |hash| .{ .hash = hash } else .any;
 }
 
 fn abort_save_for(self: *Self, buffer: Buffer.Ref) ?usize {
@@ -763,6 +784,10 @@ fn save_progress(self: *Self, id: usize, m: tp.message) void {
     const pending = self.saves.getPtr(id) orelse return;
     const file_store = self.file_store orelse return;
     const result = pending.stream.receive(&file_store, m) catch |e| {
+        if (e == error.FileStoreStreamFailed and std.mem.eql(u8, pending.stream.error_name, "FileChangedOnDisk")) {
+            if (self.buffer_from_ref(pending.buffer)) |buffer| self.save_conflict(buffer);
+            return self.finish_save(id, false);
+        }
         log.err("save {s} failed: {s}", .{
             pending.file_path,
             if (e == error.FileStoreStreamFailed) pending.stream.error_name else @errorName(e),
@@ -772,13 +797,20 @@ fn save_progress(self: *Self, id: usize, m: tp.message) void {
     if (result == .done) self.finish_save(id, true);
 }
 
+fn save_conflict(self: *Self, buffer: *Buffer) void {
+    buffer.file_state = .changed_on_disk;
+    if (self.find_reload(buffer.to_ref()) != null) return;
+    self.reload(buffer, .compare) catch |e|
+        log.err("compare {s} failed: {t}", .{ buffer.get_file_path(), e });
+}
+
 fn finish_save(self: *Self, id: usize, ok: bool) void {
     var kv = self.saves.fetchRemove(id) orelse return;
     defer kv.value.deinit(self.allocator);
     const pending = &kv.value;
     if (ok) {
         if (self.buffer_from_ref(pending.buffer)) |buffer| {
-            buffer.mark_saved(pending.root, pending.eol_mode);
+            buffer.mark_saved(pending.root, pending.eol_mode, pending.disk_hash);
             self.notify(buffer, "saved", .{});
             tp.self_pid().send(.{ "cmd", "buffer_saved", .{ pending.file_path, pending.auto_save } }) catch {};
         }
