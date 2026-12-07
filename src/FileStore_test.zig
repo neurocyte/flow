@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const tp = @import("thespian");
 const cbor = @import("cbor");
 const FileStore = @import("FileStore.zig");
+const EditSet = @import("EditSet");
 
 const allocator = std.heap.c_allocator;
 
@@ -58,7 +59,8 @@ const big2 = "abcdefghij" ++ "abcdefghij" ++ "abcdefghij" ++ "abcdefghij" ++ "ab
     "abcdefghij" ++ "abcdefghij" ++ "abcdefghij" ++ "abcdefghij" ++ "abcdefghij";
 
 const Op = union(enum) {
-    write: struct { name: []const u8, content: []const u8, expect_error: bool = false },
+    write: struct { name: []const u8, content: []const u8, expect: FileStore.Expect = .any, expect_error: bool = false, error_name: ?[]const u8 = null },
+    write_pair: struct { name: []const u8, a: []const u8, b: []const u8, expect: FileStore.Expect },
     read: struct { name: []const u8, content: ?[]const u8 },
     read_two: struct { a: []const u8, a_content: []const u8, b: []const u8, b_content: []const u8 },
     probe: struct { name: []const u8, kind: FileStore.ProbeKind, binary: bool = false },
@@ -89,6 +91,8 @@ const Driver = struct {
     reads: [2]?FileStore.ReadStream = .{ null, null },
     expected: [2]?[]const u8 = .{ null, null },
     write: ?FileStore.WriteStream = null,
+    pair: [2]?FileStore.WriteStream = .{ null, null },
+    pair_results: [2]?[]const u8 = .{ null, null },
     request_id: usize = 0,
     watched: []const u8 = "",
     events: usize = 0,
@@ -145,7 +149,12 @@ const Driver = struct {
         if (self.index >= self.ops.len) return tp.exit("success");
         switch (self.ops[self.index]) {
             .write => |op| {
-                self.write = try FileStore.WriteStream.start(&self.store, allocator, self.new_id(), self.path(op.name), op.content, .{ .stream = tiny });
+                self.write = try FileStore.WriteStream.start(&self.store, allocator, self.new_id(), self.path(op.name), op.content, .{ .expect = op.expect, .stream = tiny });
+            },
+            .write_pair => |op| {
+                self.pair_results = .{ null, null };
+                self.pair[0] = try FileStore.WriteStream.start(&self.store, allocator, self.new_id(), self.path(op.name), op.a, .{ .expect = op.expect, .stream = tiny });
+                self.pair[1] = try FileStore.WriteStream.start(&self.store, allocator, self.new_id(), self.path(op.name), op.b, .{ .expect = op.expect, .stream = tiny });
             },
             .read => |op| {
                 self.reads[0] = try .start(&self.store, allocator, self.new_id(), self.path(op.name), tiny);
@@ -164,7 +173,7 @@ const Driver = struct {
             .exists => |op| try self.store.exists(self.path(op.name)),
             .short_write => |op| {
                 self.request_id = self.new_id();
-                try self.store.pid.send(.{ "write_begin", self.request_id, self.path(op.name), @as(u64, 10), true, @as(usize, 4) });
+                try self.store.pid.send(.{ "write_begin", self.request_id, self.path(op.name), @as(u64, 10), true, @as(usize, 4), @as(FileStore.Expect, .any) });
                 try self.store.pid.send(.{ "write_chunk", self.request_id, @as(usize, 0), cbor.Bytes.init("12345") });
                 try self.store.pid.send(.{ "write_commit", self.request_id });
             },
@@ -214,6 +223,26 @@ const Driver = struct {
                 try self.start_timer(op.ms);
             },
         }
+    }
+
+    // exactly one writer of the pair commits, the other finds its content on disk
+    fn check_pair(self: *@This()) !void {
+        const op = self.ops[self.index].write_pair;
+        const a = self.pair_results[0].?;
+        const b = self.pair_results[1].?;
+        const winner = if (a.len == 0 and std.mem.eql(u8, b, "FileChangedOnDisk"))
+            op.a
+        else if (b.len == 0 and std.mem.eql(u8, a, "FileChangedOnDisk"))
+            op.b
+        else
+            return fail("write pair {s}: results '{s}' and '{s}'", .{ op.name, a, b });
+        const io = std.testing.io;
+        const f = try std.Io.Dir.cwd().openFile(io, self.path(op.name), .{ .mode = .read_only });
+        defer f.close(io);
+        var buf: [256]u8 = undefined;
+        const content = buf[0..try f.readPositionalAll(io, &buf, 0)];
+        if (!std.mem.eql(u8, winner, content)) return fail("write pair {s}: expected '{s}' got '{s}'", .{ op.name, winner, content });
+        return self.advance();
     }
 
     fn receive_fn(self: *@This(), from: tp.pid_ref, m: tp.message) tp.result {
@@ -274,6 +303,8 @@ const Driver = struct {
             const result = w.receive(&self.store, m) catch |e| switch (e) {
                 error.FileStoreStreamFailed => {
                     if (!op.expect_error) return fail("write {s} failed: {s}", .{ op.name, w.error_name });
+                    if (op.error_name) |name| if (!std.mem.eql(u8, name, w.error_name))
+                        return fail("write {s}: expected {s} got {s}", .{ op.name, name, w.error_name });
                     w.deinit();
                     self.write = null;
                     return self.advance();
@@ -287,6 +318,22 @@ const Driver = struct {
                 return self.advance();
             }
             return;
+        };
+
+        for (&self.pair, 0..) |*slot, i| if (slot.*) |*w| if (w.id == reply) {
+            const result = w.receive(&self.store, m) catch |e| switch (e) {
+                error.FileStoreStreamFailed => blk: {
+                    self.pair_results[i] = allocator.dupe(u8, w.error_name) catch "OOM";
+                    break :blk .done;
+                },
+                else => return e,
+            };
+            if (result != .done) return;
+            if (self.pair_results[i] == null) self.pair_results[i] = "";
+            w.deinit();
+            slot.* = null;
+            if (self.pair[0] != null or self.pair[1] != null) return;
+            return self.check_pair();
         };
 
         for (&self.reads, 0..) |*slot, i| if (slot.*) |*r| if (r.id == reply) {
@@ -334,7 +381,7 @@ const DyingWriter = struct {
     fn start(args: Args) tp.result {
         const self = allocator.create(@This()) catch |e| return tp.exit_error(e, @errorReturnTrace());
         self.* = .{ .receiver = .init(receive, dtor, self), .store = args.store };
-        self.store.send(.{ "write_begin", @as(usize, 1), args.path, @as(u64, 1000), true, @as(usize, 4) }) catch |e| return tp.exit_error(e, @errorReturnTrace());
+        self.store.send(.{ "write_begin", @as(usize, 1), args.path, @as(u64, 1000), true, @as(usize, 4), @as(FileStore.Expect, .any) }) catch |e| return tp.exit_error(e, @errorReturnTrace());
         self.store.send(.{ "write_chunk", @as(usize, 1), @as(usize, 0), cbor.Bytes.init("partial") }) catch |e| return tp.exit_error(e, @errorReturnTrace());
         self.store.send(.{ "probe", @as(usize, 2), args.path }) catch |e| return tp.exit_error(e, @errorReturnTrace());
         tp.receive(&self.receiver);
@@ -383,6 +430,9 @@ test "file store streams" {
     try write_fixture(tmp.dir, "big2.txt", big2);
     try write_fixture(tmp.dir, "binary.bin", "abc\x00def");
     try write_fixture(tmp.dir, "watched.txt", "first");
+    try write_fixture(tmp.dir, "guarded.txt", "guarded old");
+    try write_fixture(tmp.dir, "pair.txt", "pair old");
+    try write_fixture(tmp.dir, "crlf.txt", "one\r\ntwo\r\n");
     try tmp.dir.createDirPath(io, "gone/deep");
     try write_fixture(tmp.dir, "gone/deep/file.txt", "before");
     if (posix) {
@@ -419,6 +469,15 @@ test "file store streams" {
         .{ .exists = .{ .name = "nope", .expected = false } },
         .{ .short_write = .{ .name = "short.txt" } },
         .{ .dying_writer = .{ .name = "dying.txt" } },
+        .{ .write = .{ .name = "guarded.txt", .content = "guarded new", .expect = .{ .hash = EditSet.hash("guarded old") } } },
+        .{ .write = .{ .name = "guarded.txt", .content = "stale", .expect = .{ .hash = EditSet.hash("guarded old") }, .expect_error = true, .error_name = "FileChangedOnDisk" } },
+        .{ .read = .{ .name = "guarded.txt", .content = "guarded new" } },
+        .{ .write = .{ .name = "vanished.txt", .content = "stale", .expect = .{ .hash = EditSet.hash("vanished") }, .expect_error = true, .error_name = "FileChangedOnDisk" } },
+        .{ .write = .{ .name = "absent.txt", .content = "created", .expect = .absent } },
+        .{ .write = .{ .name = "absent.txt", .content = "again", .expect = .absent, .expect_error = true, .error_name = "FileChangedOnDisk" } },
+        .{ .read = .{ .name = "absent.txt", .content = "created" } },
+        .{ .write = .{ .name = "crlf.txt", .content = "one\ntwo\n", .expect = .{ .hash = EditSet.hash("one\ntwo\n") } } },
+        .{ .write_pair = .{ .name = "pair.txt", .a = "pair first writer", .b = "pair second writer", .expect = .{ .hash = EditSet.hash("pair old") } } },
     });
     if (posix) try ops.append(allocator, .{ .write = .{ .name = "link.txt", .content = "via link" } });
     if (read_only_dir) try ops.append(allocator, .{ .write = .{ .name = "ro/file.txt", .content = big, .expect_error = true } });
@@ -460,6 +519,9 @@ test "file store streams" {
     try std.testing.expectEqualStrings("new content", try read_fixture(tmp.dir, "existing.txt"));
     try std.testing.expectEqualStrings("nested", try read_fixture(tmp.dir, "nested/dir/file.txt"));
     try std.testing.expectEqualStrings("own write external", try read_fixture(tmp.dir, "watched.txt"));
+    try std.testing.expectEqualStrings("guarded new", try read_fixture(tmp.dir, "guarded.txt"));
+    try std.testing.expectEqualStrings("created", try read_fixture(tmp.dir, "absent.txt"));
+    try std.testing.expectEqualStrings("one\ntwo\n", try read_fixture(tmp.dir, "crlf.txt"));
     if (posix) {
         const f = try tmp.dir.openFile(io, "existing.txt", .{});
         defer f.close(io);
@@ -472,7 +534,7 @@ test "file store streams" {
         try std.testing.expectEqualStrings("via link", try read_fixture(tmp.dir, "target.txt"));
     }
 
-    const allowed = [_][]const u8{ "new.txt", "empty.txt", "exact.txt", "plus1.txt", "existing.txt", "nested", "big2.txt", "binary.bin", "watched.txt", "gone", "target.txt", "link.txt", "ro" };
+    const allowed = [_][]const u8{ "new.txt", "empty.txt", "exact.txt", "plus1.txt", "existing.txt", "nested", "big2.txt", "binary.bin", "watched.txt", "gone", "target.txt", "link.txt", "ro", "guarded.txt", "absent.txt", "crlf.txt", "pair.txt" };
     var it = tmp.dir.iterate();
     while (try it.next(io)) |entry| {
         for (allowed) |name| {

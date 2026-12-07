@@ -32,8 +32,15 @@ pub const StreamOptions = struct {
     window: usize = default_window,
 };
 
+pub const Expect = union(enum) {
+    any,
+    absent,
+    hash: EditSet.Hash,
+};
+
 pub const WriteOptions = struct {
     retain_symlinks: bool = true,
+    expect: Expect = .any,
     stream: StreamOptions = .{},
 };
 
@@ -274,7 +281,7 @@ pub const WriteStream = struct {
             .window = clamp_window(options.stream.window),
         };
         errdefer allocator.free(self.content);
-        try store.send(.{ "write_begin", id, abs_path, @as(u64, self.content.len), options.retain_symlinks, self.window });
+        try store.send(.{ "write_begin", id, abs_path, @as(u64, self.content.len), options.retain_symlinks, self.window, options.expect });
         try self.pump(store);
         return self;
     }
@@ -410,6 +417,7 @@ const Process = struct {
         acked: usize = 0,
         ack_interval: usize,
         orig: ?Orig,
+        expect: Expect,
         started: std.Io.Timestamp,
         begin_us: i64,
         write_ns: i96 = 0,
@@ -483,6 +491,7 @@ const Process = struct {
         var window: usize = 0;
         var size: u64 = 0;
         var retain_symlinks: bool = true;
+        var expect: Expect = .any;
         var bytes: cbor.Bytes = .empty;
         var op: FileOp = undefined;
         var conflict: Conflict = undefined;
@@ -506,8 +515,8 @@ const Process = struct {
             self.read_diff(from, id, path, chunk_size, window, bytes.data);
         } else if (try cbor.match(m.buf, .{ "read_cancel", tp.extract(&id) })) {
             self.remove_stream(.{ .client = from.instance_id(), .id = id });
-        } else if (try cbor.match(m.buf, .{ "write_begin", tp.extract(&id), tp.extract(&path), tp.extract(&size), tp.extract(&retain_symlinks), tp.extract(&window) })) {
-            self.write_begin(from, id, path, size, retain_symlinks, window);
+        } else if (try cbor.match(m.buf, .{ "write_begin", tp.extract(&id), tp.extract(&path), tp.extract(&size), tp.extract(&retain_symlinks), tp.extract(&window), tp.extract(&expect) })) {
+            self.write_begin(from, id, path, size, retain_symlinks, window, expect);
         } else if (try cbor.match(m.buf, .{ "write_commit", tp.extract(&id) })) {
             self.write_commit(.{ .client = from.instance_id(), .id = id });
         } else if (try cbor.match(m.buf, .{ "write_abort", tp.extract(&id) })) {
@@ -791,7 +800,7 @@ const Process = struct {
         self.remove_stream(key);
     }
 
-    fn write_begin(self: *@This(), from: tp.pid_ref, id: usize, path: []const u8, size: u64, retain_symlinks: bool, window: usize) void {
+    fn write_begin(self: *@This(), from: tp.pid_ref, id: usize, path: []const u8, size: u64, retain_symlinks: bool, window: usize, expect: Expect) void {
         if (!self.ensure_client(from)) return send_error(from, id, "write", "ClientLinkFailed");
         const io = root.get_io();
         const started: std.Io.Timestamp = .now(io, .awake);
@@ -815,6 +824,7 @@ const Process = struct {
             .size = size,
             .ack_interval = ack_interval(clamp_window(window)),
             .orig = orig,
+            .expect = expect,
             .started = started,
             .begin_us = us_since(io, started),
         } }) catch |e| {
@@ -873,6 +883,8 @@ const Process = struct {
         };
         if (s.received != s.size) return self.fail_stream(key, "write", "SizeMismatch");
         const commit_started: std.Io.Timestamp = .now(io, .awake);
+        const expected = disk_matches(io, s.target, s.expect) catch |e| return self.fail_stream(key, "write", @errorName(e));
+        if (!expected) return self.fail_stream(key, "write", "FileChangedOnDisk");
         if (s.orig) |orig| {
             if (orig.owner) |owner| s.atomic.file.setOwner(io, owner.uid, owner.gid) catch {};
             s.atomic.file.setPermissions(io, orig.permissions) catch {};
@@ -889,6 +901,36 @@ const Process = struct {
         });
         s.client.send(.{ "FS", "write_done", key.id, s.path }) catch {};
         self.remove_stream(key);
+    }
+
+    fn disk_matches(io: std.Io, target: []const u8, expect: Expect) !bool {
+        switch (expect) {
+            .any => return true,
+            .absent => {
+                _ = std.Io.Dir.cwd().statFile(io, target, .{}) catch |e| switch (e) {
+                    error.FileNotFound => return true,
+                    else => return e,
+                };
+                return false;
+            },
+            .hash => |expected| {
+                const file = std.Io.Dir.cwd().openFile(io, target, .{ .mode = .read_only }) catch |e| switch (e) {
+                    error.FileNotFound => return false,
+                    else => return e,
+                };
+                defer file.close(io);
+                var hasher: EditSet.Hasher = .init();
+                var buf: [64 * 1024]u8 = undefined;
+                var offset: u64 = 0;
+                while (true) {
+                    const n = try file.readPositionalAll(io, &buf, offset);
+                    hasher.update(buf[0..n]);
+                    if (n < buf.len) break;
+                    offset += n;
+                }
+                return hasher.final() == expected;
+            },
+        }
     }
 
     fn probe_path(from: tp.pid_ref, id: usize, path: []const u8) void {
