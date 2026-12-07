@@ -1,11 +1,30 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const cbor = @import("cbor");
 const write_workspace_edit = @import("project_manager").test_internal.write_workspace_edit;
 const write_code_fence = @import("project_manager").test_internal.write_code_fence;
 
 const a = std.testing.allocator;
 
-fn expect_workspace_edit(json: []const u8, expected_json: []const u8) !void {
+// on windows `file:///src/a.zig` becomes `file:///C:/src/a.zig`
+fn native_uris(json: []const u8) ![]u8 {
+    if (builtin.os.tag != .windows) return a.dupe(u8, json);
+    return std.mem.replaceOwned(u8, a, json, "file:///", "file:///C:/");
+}
+
+// on windows the json path `"/src/a.zig"` becomes `"C:\\src\\a.zig"`
+fn native_paths(json: []const u8) ![]u8 {
+    if (builtin.os.tag != .windows) return a.dupe(u8, json);
+    const backslashed = try std.mem.replaceOwned(u8, a, json, "/", "\\\\");
+    defer a.free(backslashed);
+    return std.mem.replaceOwned(u8, a, backslashed, "\"\\\\", "\"C:\\\\");
+}
+
+fn expect_workspace_edit(json_: []const u8, expected_json_: []const u8) !void {
+    const json = try native_uris(json_);
+    defer a.free(json);
+    const expected_json = try native_paths(expected_json_);
+    defer a.free(expected_json);
     const workspace_edit = try cbor.fromJsonAlloc(a, json);
     defer a.free(workspace_edit);
     var result: std.Io.Writer.Allocating = .init(a);
@@ -267,10 +286,14 @@ test "document hashes: open again and close forget the versions" {
 test "workspace edit: text edits get the hash of their document version" {
     var hashes: DocumentHashes = .{};
     defer hashes.deinit(a);
-    try hashes.open(a, "file:///src/a.zig", 4, 44);
-    hashes.change("file:///src/a.zig", 5, 55);
-    try hashes.open(a, "file:///src/b.zig", 1, 11);
-    const workspace_edit = try cbor.fromJsonAlloc(a,
+    const uri_a = try native_uris("file:///src/a.zig");
+    defer a.free(uri_a);
+    const uri_b = try native_uris("file:///src/b.zig");
+    defer a.free(uri_b);
+    try hashes.open(a, uri_a, 4, 44);
+    hashes.change(uri_a, 5, 55);
+    try hashes.open(a, uri_b, 1, 11);
+    const json = try native_uris(
         \\{"documentChanges":[
         \\  {"textDocument":{"uri":"file:///src/a.zig","version":4},"edits":[]},
         \\  {"textDocument":{"uri":"file:///src/a.zig","version":9},"edits":[]},
@@ -278,15 +301,19 @@ test "workspace edit: text edits get the hash of their document version" {
         \\  {"textDocument":{"uri":"file:///src/c.zig","version":null},"edits":[]}
         \\]}
     );
+    defer a.free(json);
+    const workspace_edit = try cbor.fromJsonAlloc(a, json);
     defer a.free(workspace_edit);
     var result: std.Io.Writer.Allocating = .init(a);
     defer result.deinit();
     try write_workspace_edit(&result.writer, workspace_edit, &hashes);
     const result_json = try cbor.toJsonAlloc(a, result.written());
     defer a.free(result_json);
-    try std.testing.expectEqualStrings(
+    const expected_json = try native_paths(
         \\[["/src/a.zig",4,[[],44,null,null,null]],["/src/a.zig",9,[[],null,null,null,null]],["/src/b.zig",null,[[],11,null,null,null]],["/src/c.zig",null,[[],null,null,null,null]]]
-    , result_json);
+    );
+    defer a.free(expected_json);
+    try std.testing.expectEqualStrings(expected_json, result_json);
 }
 
 const write_diagnostics_in_range = @import("project_manager").test_internal.write_diagnostics_in_range;

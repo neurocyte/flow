@@ -4,11 +4,22 @@ const link_dispatch = @import("tui").exports.link_dispatch;
 
 const Action = link_dispatch.Action;
 
-fn expect(href: []const u8, base_dir: []const u8, expected: Action) !void {
+fn expect(href: []const u8, base_dir: []const u8, expected_: Action) !void {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const action = try link_dispatch.classify(arena.allocator(), href, .{ .base_dir = base_dir });
+    var expected = expected_;
+    if (builtin.os.tag == .windows) switch (expected) {
+        .markdown, .file => |*target| target.path = try native_path(arena.allocator(), target.path),
+        else => {},
+    };
     try std.testing.expectEqualDeep(expected, action);
+}
+
+fn native_path(allocator: std.mem.Allocator, path: []const u8) ![]const u8 {
+    const native = try allocator.dupe(u8, path);
+    std.mem.replaceScalar(u8, native, '/', '\\');
+    return native;
 }
 
 test "link_dispatch anchor in the same document" {
