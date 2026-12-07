@@ -1192,7 +1192,7 @@ pub fn build_exe(
         break :blk b.addRunArtifact(tests);
     };
 
-    const dbus_test_run_cmd = blk: {
+    const dbus_test_run_cmd: ?*std.Build.Step.Run = if (target.result.os.tag == .windows) null else blk: {
         const tests = b.addTest(.{
             .name = "test-dbus",
             .root_module = b.createModule(.{
@@ -1868,7 +1868,7 @@ pub fn build_exe(
     test_step.dependOn(&editorconfig_test_run_cmd.step);
     test_step.dependOn(&edit_set_test_run_cmd.step);
     test_step.dependOn(&gitignore_test_run_cmd.step);
-    test_step.dependOn(&dbus_test_run_cmd.step);
+    if (dbus_test_run_cmd) |cmd| test_step.dependOn(&cmd.step);
     test_step.dependOn(&rc_test_run_cmd.step);
     test_step.dependOn(&file_store_test_run_cmd.step);
     test_step.dependOn(&gitignore_differential_test_run_cmd.step);
