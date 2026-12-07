@@ -850,7 +850,10 @@ pub fn file_uri_to_path(uri: []const u8, file_path_buf: []u8) error{InvalidTarge
         uri[5..]
     else
         return error.InvalidTargetURI);
-    return convert_path(file_path);
+    const path = convert_path(file_path);
+    if (builtin.os.tag == .windows and path.len >= 2 and path[1] == ':')
+        path[0] = std.ascii.toUpper(path[0]);
+    return path;
 }
 
 pub const DocumentHighlight = struct {

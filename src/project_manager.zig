@@ -2059,10 +2059,14 @@ fn normalize_file_path_project(file_path: []const u8) []const u8 {
         file_path
     else if (project.len >= file_path.len)
         file_path
-    else if (std.mem.eql(u8, project, file_path[0..project.len]) and file_path[project.len] == std.fs.path.sep)
+    else if (path_prefix_eql(project, file_path[0..project.len]) and file_path[project.len] == std.fs.path.sep)
         file_path[project.len + 1 ..]
     else
         file_path;
+}
+
+fn path_prefix_eql(a: []const u8, b: []const u8) bool {
+    return if (builtin.os.tag == .windows) std.ascii.eqlIgnoreCase(a, b) else std.mem.eql(u8, a, b);
 }
 
 pub fn normalize_file_path_dot_prefix(file_path: []const u8) []const u8 {
@@ -2086,6 +2090,8 @@ pub fn normalize_file_path_windows(file_path_: []const u8, file_path_buf: []u8) 
     for (file_path, 0..) |c, i| if (c == '/') {
         file_path[i] = '\\';
     };
+    if (file_path.len >= 2 and file_path[1] == ':')
+        file_path[0] = std.ascii.toUpper(file_path[0]);
     return file_path;
 }
 
