@@ -2185,6 +2185,7 @@ pub fn write_state(self: *const Self, writer: *std.Io.Writer) error{ Stop, OutOf
         content.written(),
         self.ephemeral,
         self.file_state,
+        self.disk_hash,
     });
 }
 
@@ -2199,8 +2200,10 @@ pub fn extract_state(self: *Self, iter: *[]const u8, now: std.Io.Timestamp) !voi
     var content: []const u8 = undefined;
     var ephemeral: bool = false;
     var file_state: FileState = .in_sync;
+    var disk_hash: ?EditSet.Hash = null;
     var state = iter.*;
     var state_no_file_state = iter.*;
+    var state_no_disk_hash = iter.*;
 
     if (try cbor.matchValue(iter, .{
         cbor.extract(&file_path),
@@ -2217,7 +2220,25 @@ pub fn extract_state(self: *Self, iter: *[]const u8, now: std.Io.Timestamp) !voi
         cbor.extract(&content),
         cbor.extract(&self.ephemeral),
         cbor.extract(&file_state),
-    })) {} else if (try cbor.matchValue(&state_no_file_state, .{
+        cbor.extract(&disk_hash),
+    })) {} else if (try cbor.matchValue(&state_no_disk_hash, .{
+        cbor.extract(&file_path),
+        cbor.extract(&self.file_exists),
+        cbor.extract(&self.file_eol_mode),
+        cbor.extract(&self.hidden),
+        cbor.extract(&ephemeral),
+        cbor.extract(&self.auto_save),
+        cbor.extract(&self.last_view),
+        cbor.extract(&dirty),
+        cbor.extract(&meta),
+        cbor.extract(&file_type_name),
+        cbor.extract(&vcs_id),
+        cbor.extract(&content),
+        cbor.extract(&self.ephemeral),
+        cbor.extract(&file_state),
+    })) {
+        iter.* = state_no_disk_hash;
+    } else if (try cbor.matchValue(&state_no_file_state, .{
         cbor.extract(&file_path),
         cbor.extract(&self.file_exists),
         cbor.extract(&self.file_eol_mode),
@@ -2269,6 +2290,7 @@ pub fn extract_state(self: *Self, iter: *[]const u8, now: std.Io.Timestamp) !voi
     }
     try self.reset_from_string_and_update(content, now);
     self.file_state = file_state;
+    self.disk_hash = disk_hash;
     if (dirty) self.mark_dirty();
 }
 
