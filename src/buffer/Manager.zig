@@ -61,7 +61,7 @@ const Reload = struct {
     reason: Reason = .user,
     state: State = .current,
 
-    const Reason = enum { user, external, open, compare };
+    const Reason = enum { user, external, open, compare, restore };
     const State = enum { current, superseded };
 };
 
@@ -236,7 +236,10 @@ pub fn load(self: *Self, file_path: []const u8, options: LoadOptions) LoadError!
     const pending = if (self.get_buffer(file_path)) |buffer| blk: {
         const pending = self.find_reload(buffer.to_ref()) orelse
             break :blk try self.add_load(file_path, .{ .buffer = buffer.to_ref(), .root = buffer.root, .reason = .open });
-        if (pending.reload.?.reason == .compare) pending.reload.?.reason = .open;
+        switch (pending.reload.?.reason) {
+            .compare, .restore => pending.reload.?.reason = .open,
+            .user, .external, .open => {},
+        }
         break :blk pending;
     } else self.find_load(file_path) orelse try self.add_load(file_path, null);
     try pending.thens.ensureUnusedCapacity(self.allocator, 1);
@@ -309,7 +312,8 @@ fn start_load_stream(self: *Self, pending: *PendingLoad) void {
     const file_store = self.file_store orelse return; // started by set_file_store
     pending.stream = self.start_stream(&file_store, pending) catch |e| {
         log.err("open {s} failed: {t}", .{ pending.file_path, e });
-        return self.finish_load(pending.id, false);
+        _ = self.finish_load(pending.id, false);
+        return;
     };
 }
 
@@ -333,24 +337,28 @@ fn load_progress(self: *Self, id: usize, m: tp.message) LoadResult {
             pending.file_path,
             if (e == error.FileStoreStreamFailed) stream.error_name else @errorName(e),
         });
-        self.finish_load(id, false);
+        _ = self.finish_load(id, false);
         return .nochange;
     };
     if (result == .pending) return .nochange;
-    const reloaded = if (pending.reload) |reload_of| reload_of.reason != .compare else false;
-    self.finish_load(id, true);
-    return if (reloaded) .reloaded else .modified;
+    const reason = self.finish_load(id, true) orelse return .modified;
+    return switch (reason) {
+        .compare, .restore => .modified,
+        .user, .external, .open => .reloaded,
+    };
 }
 
-fn finish_load(self: *Self, id: usize, ok: bool) void {
-    var kv = self.loads.fetchRemove(id) orelse return;
+fn finish_load(self: *Self, id: usize, ok: bool) ?Reload.Reason {
+    var kv = self.loads.fetchRemove(id) orelse return null;
     defer kv.value.deinit(self.allocator);
     const pending = &kv.value;
     self.complete_load(pending, ok) catch
         for (pending.on_errors.items) |on_error| tp.self_pid().send_raw(.{ .buf = on_error.bytes }) catch {};
-    if (pending.reload) |reload_of| if (reload_of.state == .superseded)
+    const reload_of = pending.reload orelse return null;
+    if (reload_of.state == .superseded)
         if (self.buffer_from_ref(reload_of.buffer)) |buffer|
             self.reload(buffer, if (buffer.is_dirty()) .compare else .external) catch {};
+    return reload_of.reason;
 }
 
 fn complete_load(self: *Self, pending: *PendingLoad, ok: bool) error{LoadFailed}!void {
@@ -392,15 +400,19 @@ fn complete_load(self: *Self, pending: *PendingLoad, ok: bool) error{LoadFailed}
 
 fn apply_reload_edit_set(self: *Self, pending: *PendingLoad, edit_set: []const u8, eol: FileStore.Eol) error{LoadFailed}!void {
     const now: std.Io.Timestamp = get_now();
-    const reload_of = pending.reload orelse return error.LoadFailed;
+    const reload_of = if (pending.reload) |*reload_of| reload_of else return error.LoadFailed;
     const applier = self.edit_set_applier orelse return error.LoadFailed;
     const buffer = self.buffer_from_ref(reload_of.buffer) orelse return;
     const eol_mode: Buffer.EolMode = switch (eol) {
         .lf => .lf,
         .crlf => .crlf,
     };
+    if (reload_of.reason == .restore) {
+        const same = EditSet.is_empty(.{ .bytes = edit_set }) and eol_mode == buffer.file_eol_mode;
+        reload_of.reason = self.restored_change(buffer, reload_of.*, same, result_hash(edit_set)) orelse return;
+    }
     if (reload_of.reason == .compare)
-        return self.compare_done(buffer, reload_of, EditSet.is_empty(.{ .bytes = edit_set }) and eol_mode == buffer.file_eol_mode, result_hash(edit_set));
+        return self.compare_done(buffer, reload_of.*, EditSet.is_empty(.{ .bytes = edit_set }) and eol_mode == buffer.file_eol_mode, result_hash(edit_set));
     if (reload_of.reason == .open) buffer.hidden = false;
     self.update_shown(buffer);
     if (buffer.root != reload_of.root)
@@ -428,6 +440,24 @@ fn result_hash(edit_set: []const u8) ?EditSet.Hash {
     return iter.tail.result_hash;
 }
 
+fn restored_change(_: *Self, buffer: *Buffer, reload_of: Reload, same: bool, disk_hash: ?EditSet.Hash) ?Reload.Reason {
+    if (reload_of.state == .superseded) return null; // finish_load reloads again
+    const hash = disk_hash orelse return null; // check_file_exists reports a missing file
+    if (buffer.disk_hash) |stored| {
+        if (stored == hash) return null;
+    } else if (same) {
+        buffer.disk_hash = hash;
+        return null;
+    } else if (buffer.is_dirty()) return null; // an old session has no hash to compare with
+    buffer.file_state = .changed_on_disk;
+    if (buffer.is_dirty()) {
+        log.warn("{s} changed on disk; reload_file to discard your edits or force_save_file to overwrite", .{buffer.get_file_path()});
+        return null;
+    }
+    if (buffer.hidden) return null;
+    return .external;
+}
+
 fn compare_done(_: *Self, buffer: *Buffer, reload_of: Reload, same: bool, disk_hash: ?EditSet.Hash) void {
     if (reload_of.state == .superseded) return; // finish_load compares again
     if (same and buffer.root == reload_of.root) {
@@ -441,14 +471,21 @@ fn compare_done(_: *Self, buffer: *Buffer, reload_of: Reload, same: bool, disk_h
 
 fn apply_load(self: *Self, pending: *PendingLoad, bytes: []u8, exists: bool) !?*Buffer {
     const now: std.Io.Timestamp = get_now();
-    if (pending.reload) |reload_of| {
+    if (pending.reload) |*reload_of| {
         const buffer = self.buffer_from_ref(reload_of.buffer) orelse {
             self.allocator.free(bytes);
             return null;
         };
+        if (reload_of.reason == .restore) {
+            const same = exists and std.mem.eql(u8, bytes, buffer.store_to_string_cached(buffer.root, buffer.file_eol_mode));
+            reload_of.reason = self.restored_change(buffer, reload_of.*, same, if (exists) EditSet.hash(bytes) else null) orelse {
+                self.allocator.free(bytes);
+                return null;
+            };
+        }
         if (reload_of.reason == .compare) {
             defer self.allocator.free(bytes);
-            self.compare_done(buffer, reload_of, exists and buffer.root == reload_of.root and
+            self.compare_done(buffer, reload_of.*, exists and buffer.root == reload_of.root and
                 std.mem.eql(u8, bytes, buffer.store_to_string_cached(buffer.root, buffer.file_eol_mode)), if (exists) EditSet.hash(bytes) else null);
             return null;
         }
@@ -551,6 +588,9 @@ pub fn extract_state(self: *Self, iter: *[]const u8, now: std.Io.Timestamp) !voi
         self.watch_buffer(buffer);
         self.check_file_exists(buffer);
         self.update_shown(buffer);
+        if (buffer.file_exists and !buffer.is_ephemeral())
+            self.reload(buffer, .restore) catch |e|
+                log.err("restore {s} failed: {t}", .{ buffer.get_file_path(), e });
         tp.trace(tp.channel.debug, .{ "buffer", "extract", buffer.get_file_path(), buffer.file_type_name });
     }
 }
