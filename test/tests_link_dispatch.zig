@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const link_dispatch = @import("tui").exports.link_dispatch;
 
 const Action = link_dispatch.Action;
@@ -65,6 +66,12 @@ test "link_dispatch absolute paths and file uris ignore the base directory" {
     try expect("/abs/a.zig", "docs", .{ .file = .{ .path = "/abs/a.zig" } });
     try expect("file:///tmp/x.md", "docs", .{ .markdown = .{ .path = "/tmp/x.md" } });
     try expect("file://host/tmp/y.zig#L3", "docs", .{ .file = .{ .path = "/tmp/y.zig", .line = 3 } });
+}
+
+test "link_dispatch file uris with a drive letter" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    try expect("file:///C:/Users/x.md", "docs", .{ .markdown = .{ .path = "C:\\Users\\x.md" } });
+    try expect("file:///c%3A/src/a.zig#L3", "docs", .{ .file = .{ .path = "C:\\src\\a.zig", .line = 3 } });
 }
 
 test "link_dispatch terminal links are web links in the tui only" {

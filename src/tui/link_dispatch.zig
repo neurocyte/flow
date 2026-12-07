@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const tp = @import("thespian");
 const build_options = @import("build_options");
 
@@ -44,7 +45,7 @@ pub fn classify(allocator: std.mem.Allocator, href: []const u8, ctx: Context) er
         target.line = split.line;
         target.column = split.column;
     }
-    const decoded = std.Uri.percentDecodeInPlace(try allocator.dupe(u8, path));
+    const decoded = drive_path(std.Uri.percentDecodeInPlace(try allocator.dupe(u8, path)));
     target.path = if (std.fs.path.isAbsolute(decoded) or ctx.base_dir.len == 0)
         try std.fs.path.resolveAlloc(allocator, &.{decoded})
     else
@@ -111,6 +112,12 @@ fn file_uri_path(href: []const u8) []const u8 {
     if (!std.mem.startsWith(u8, rest, "//")) return rest;
     const after = rest[2..];
     return after[std.mem.indexOfScalar(u8, after, '/') orelse after.len ..];
+}
+
+/// `/C:/x` (from `file:///C:/x`) is `C:/x` on windows
+fn drive_path(path: []const u8) []const u8 {
+    if (builtin.os.tag != .windows) return path;
+    return if (path.len >= 3 and path[0] == '/' and std.ascii.isAlphabetic(path[1]) and path[2] == ':') path[1..] else path;
 }
 
 /// `L10` or `L10-L20`
