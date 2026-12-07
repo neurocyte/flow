@@ -103,6 +103,8 @@ const dummy = struct {
     }
 
     pub fn get_state_dir() ![]const u8 {
+        if (@import("builtin").is_test)
+            return error.DummyRoot;
         @panic("dummy get_state_dir call");
     }
 
