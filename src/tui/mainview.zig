@@ -2848,6 +2848,8 @@ const cmds = struct {
         const first = self.active_view;
         var name_buf: [256]u8 = undefined;
         const name = std.fmt.bufPrint(&name_buf, "{s} (builtin keybindings)", .{base}) catch base;
+        for (0..self.views.widgets.items.len) |view|
+            if (std.mem.eql(u8, self.get_file_for_view(view) orelse continue, name)) return;
         try self.create_home_split();
         try self.create_editor(ctx.now);
         try command.executeName("open_scratch_buffer", command.fmt(.{ name, content, "json" }));
