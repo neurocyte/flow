@@ -311,7 +311,7 @@ fn matcher_for(repo: *Repo, case_insensitive: bool) !Matcher {
 }
 
 test "differential: hand-written cases" {
-    if (!git_available() or env_is_set("FLOW_TEST_NO_GIT")) return error.SkipZigTest;
+    if (!git_available() or env_is_set("DEV_FLOW_CONTROL_TEST_NO_GIT")) return error.SkipZigTest;
     const gpa = testing.allocator;
 
     var repo = try Repo.init();
@@ -444,7 +444,7 @@ fn random_tree(repo: *Repo, rand: std.Random, gpa: std.mem.Allocator, corpus: *C
 }
 
 test "differential: generated corpora" {
-    if (!git_available() or env_is_set("FLOW_TEST_NO_GIT")) return error.SkipZigTest;
+    if (!git_available() or env_is_set("DEV_FLOW_CONTROL_TEST_NO_GIT")) return error.SkipZigTest;
     const gpa = testing.allocator;
 
     var round: u64 = 0;
@@ -483,7 +483,7 @@ test "differential: generated corpora" {
 }
 
 test "differential: generated corpora, core.ignoreCase" {
-    if (!git_available() or env_is_set("FLOW_TEST_NO_GIT")) return error.SkipZigTest;
+    if (!git_available() or env_is_set("DEV_FLOW_CONTROL_TEST_NO_GIT")) return error.SkipZigTest;
     const gpa = testing.allocator;
 
     var round: u64 = 0;
@@ -515,7 +515,7 @@ test "differential: generated corpora, core.ignoreCase" {
 }
 
 test "differential: walker agrees with git ls-files --others" {
-    if (!git_available() or env_is_set("FLOW_TEST_NO_GIT")) return error.SkipZigTest;
+    if (!git_available() or env_is_set("DEV_FLOW_CONTROL_TEST_NO_GIT")) return error.SkipZigTest;
     const gpa = testing.allocator;
 
     var repo = try Repo.init();

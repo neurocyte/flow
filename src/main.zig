@@ -1679,7 +1679,7 @@ fn list_servers(allocator: std.mem.Allocator, stdout: *std.Io.Writer, stderr: *s
         .not_responding => try stderr.print("{s}: not responding\n", .{result.path}),
         .failed => if (is_stale_socket(io, result.path, inode)) {
             const environ = get_init().environ_map;
-            if (environ.get("FLOW_NO_CLEANUP")) |_| {
+            if (environ.get(application_domain_prefix ++ "_NO_CLEANUP")) |_| {
                 try stderr.print("found stale socket {s}\n", .{result.path});
             } else {
                 try std.Io.Dir.deleteFileAbsolute(io, result.path);
