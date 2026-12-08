@@ -187,7 +187,11 @@ fn click_at(self: *Self, y: i32, ypx: i32) void {
 fn fraction_at(self: *const Self, y: i32, ypx: i32) f64 {
     const ch: f64 = @floatFromInt(@max(1, self.plane.cell_y()));
     const pointer: f64 = @as(f64, @floatFromInt(y)) * eighths_c + @as(f64, @floatFromInt(ypx)) * eighths_c / ch;
-    const travel: f64 = @floatFromInt(self.size_scrn -| self.view_scrn);
+    // Keep dragging independent of the position-dependent rounding used to draw the thumb.
+    const track: f64 = @floatFromInt(self.size_scrn);
+    const size: f64 = @floatFromInt(@max(1, self.size_virt));
+    const scrollable: f64 = @floatFromInt(self.size_virt -| self.view_virt);
+    const travel = track * scrollable / size;
     if (travel <= 0) return 0;
     const offset: f64 = @floatFromInt(self.mouse_pos_scrn_offset);
     return clamp((pointer - offset) / travel, 0, 1);
