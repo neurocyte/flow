@@ -1900,7 +1900,7 @@ const Process = struct {
         var stream: std.Io.Writer.Allocating = .init(allocator);
         defer stream.deinit();
         const writer = &stream.writer;
-        _ = try writer.write(try root.get_state_dir());
+        _ = try writer.write(try root.get_state_dir(null));
         _ = try writer.writeByte(std.fs.path.sep);
         _ = try writer.write("projects");
         _ = try writer.writeByte(std.fs.path.sep);
@@ -1916,7 +1916,7 @@ const Process = struct {
         var path: std.Io.Writer.Allocating = .init(self.allocator);
         defer path.deinit();
         const writer = &path.writer;
-        _ = try writer.write(try root.get_state_dir());
+        _ = try writer.write(try root.get_state_dir(null));
         _ = try writer.writeByte(std.fs.path.sep);
         _ = try writer.write("projects");
 

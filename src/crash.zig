@@ -111,7 +111,7 @@ fn append_windows_arg(allocator: std.mem.Allocator, line: *std.ArrayList(u8), ar
 /// Install crash handler
 pub fn install() void {
     sink = if (std.Io.File.stderr().isTty(root.get_io()) catch false) .tty else .file;
-    if (sink == .file) _ = root.get_state_dir() catch {}; // warm the cached path
+    if (sink == .file) _ = root.get_state_dir(null) catch {}; // warm the cached path
     if (!std.debug.have_segfault_handling_support) return;
     switch (builtin.os.tag) {
         .windows => std.debug.attachSegfaultHandler(),
@@ -222,7 +222,7 @@ fn report_fault(name: []const u8, addr: ?usize, ctx: ?std.debug.CpuContextPtr) v
 }
 
 pub fn log_file_path(buf: []u8) ![]const u8 {
-    return std.fmt.bufPrint(buf, "{s}{c}crash.log", .{ try root.get_state_dir(), std.fs.path.sep });
+    return std.fmt.bufPrint(buf, "{s}{c}crash.log", .{ try root.get_state_dir(null), std.fs.path.sep });
 }
 
 fn write_crash_log_file(kind: []const u8, msg: []const u8, unwind: std.debug.StackUnwindOptions) void {

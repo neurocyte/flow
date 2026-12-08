@@ -1763,7 +1763,7 @@ pub fn reset_hover(src: std.builtin.SourceLocation) void {
 const config_watcher: file_watcher.Instance = .{ .name = "config_watcher", .tag = "CFG" };
 
 fn start_config_watcher(self: *Self) void {
-    const config_dir = root.get_config_dir() catch |e| return self.logger.err("config_watcher", e);
+    const config_dir = root.get_config_dir(null) catch |e| return self.logger.err("config_watcher", e);
     config_watcher.watch(config_dir) catch |e| self.logger.err("config_watcher", e);
     self.maybe_watch_desktop_theme_file();
 }

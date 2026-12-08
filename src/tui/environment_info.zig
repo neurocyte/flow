@@ -207,8 +207,8 @@ fn write_runtime(allocator: std.mem.Allocator, writer: *std.Io.Writer) std.Io.Wr
     try write_arguments(allocator, writer);
     try writer.print("pid: {d}\n", .{root.get_pid()});
     try writer.print("project: {s}\n", .{tp.env.get().str("project")});
-    try write_dir(writer, "state-dir", root.get_state_dir());
-    try write_dir(writer, "cache-dir", root.get_cache_dir());
+    try write_dir(writer, "state-dir", root.get_state_dir);
+    try write_dir(writer, "cache-dir", root.get_cache_dir);
     try writer.print("screen: {d}x{d} cells\n", .{ screen.w, screen.h });
     try writer.print("frame-rate: {d}\n", .{tp.env.get().num("frame-rate")});
     try writer.print("theme: {s} ({t})\n", .{ tui.theme().name, tui.active_color_scheme() });
@@ -220,7 +220,8 @@ fn write_runtime(allocator: std.mem.Allocator, writer: *std.Io.Writer) std.Io.Wr
     try tui.rdr().write_runtime_info(writer);
 }
 
-fn write_dir(writer: *std.Io.Writer, name: []const u8, dir: anyerror![]const u8) std.Io.Writer.Error!void {
+fn write_dir(writer: *std.Io.Writer, name: []const u8, dir_fn: fn (effective_var: ?*?[]const u8) anyerror![]const u8) std.Io.Writer.Error!void {
+    const dir = dir_fn(null);
     if (dir) |value|
         try writer.print("{s}: {s}\n", .{ name, value })
     else |e|
@@ -229,13 +230,22 @@ fn write_dir(writer: *std.Io.Writer, name: []const u8, dir: anyerror![]const u8)
 
 fn write_environment(writer: *std.Io.Writer) std.Io.Writer.Error!void {
     const environ = root.get_init().environ_map;
+    var effective_value: ?[]const u8 = null;
+    var effective_var: ?[]const u8 = null;
     var buffer: [std.posix.PATH_MAX]u8 = undefined;
     const rc_socket = tp.env.get().str("rc-socket");
     try writer.writeAll("\nenvironment:\n\n");
     try writer.print("FLOW_SOCKET: {s}\n", .{if (rc_socket.len > 0) rc_socket else "(not set)"});
-    try write_effective(writer, "FLOW_CONFIG_DIR", root.get_config_dir() catch null);
-    try write_effective(writer, "FLOW_KEYS_DIR", root.get_keybind_namespaces_directory(&buffer) catch null);
-    try write_effective(writer, "FLOW_THEMES_DIR", root.get_theme_directory(&buffer) catch null);
+    effective_value = root.get_config_dir(&effective_var) catch null;
+    try write_effective(writer, "FLOW_CONFIG_DIR", effective_value, effective_var);
+    effective_value = root.get_state_dir(&effective_var) catch null;
+    try write_effective(writer, "FLOW_STATE_DIR", effective_value, effective_var);
+    effective_value = root.get_cache_dir(&effective_var) catch null;
+    try write_effective(writer, "FLOW_CACHE_DIR", effective_value, effective_var);
+    effective_value = root.get_keybind_namespaces_directory(&buffer, &effective_var) catch null;
+    try write_effective(writer, "FLOW_KEYS_DIR", effective_value, effective_var);
+    effective_value = root.get_theme_directory(&buffer, &effective_var) catch null;
+    try write_effective(writer, "FLOW_THEMES_DIR", effective_value, effective_var);
     for (variables) |variable| {
         const name, const platform = variable;
         switch (platform) {
@@ -250,11 +260,12 @@ fn write_environment(writer: *std.Io.Writer) std.Io.Writer.Error!void {
     }
 }
 
-fn write_effective(writer: *std.Io.Writer, name: []const u8, effective: ?[]const u8) std.Io.Writer.Error!void {
+fn write_effective(writer: *std.Io.Writer, name: []const u8, effective_value: ?[]const u8, effective_var: ?[]const u8) std.Io.Writer.Error!void {
+    if (effective_var) |var_name| if (effective_value) |value|
+        return writer.print("{s}: {s} (via {s})\n", .{ name, value, var_name });
+
     if (root.get_init().environ_map.get(name)) |value|
         try writer.print("{s}: {s}\n", .{ name, value })
-    else if (effective) |value|
-        try writer.print("{s}: {s} (default)\n", .{ name, value })
     else
         try writer.print("{s}: (unavailable)\n", .{name});
 }

@@ -31,6 +31,7 @@ pub const application_name = "flow";
 pub const application_title = "Flow Control";
 pub const application_subtext = "a programmer's text editor";
 pub const application_description = application_title ++ ": " ++ application_subtext;
+pub const application_domain_prefix = "DEV_FLOW_CONTROL";
 
 pub const std_options: std.Options = .{
     .log_level = if (builtin.mode == .debug) .debug else .info,
@@ -832,7 +833,7 @@ fn trace_to_file(m: thespian.message.c_buffer_type) callconv(.c) void {
     var state: *State = &(State.state orelse init: {
         var path: std.Io.Writer.Allocating = .init(a);
         defer path.deinit();
-        path.writer.print("{s}{c}trace.log", .{ get_state_dir() catch return, sep }) catch return;
+        path.writer.print("{s}{c}trace.log", .{ get_state_dir(null) catch return, sep }) catch return;
         const file = std.Io.Dir.createFileAbsolute(global_init.io, path.written(), .{}) catch return;
         State.state = .{
             .file = file,
@@ -1332,7 +1333,7 @@ pub fn write_keybind_namespace(namespace_name: []const u8, content: []const u8) 
 
 pub fn list_keybind_namespaces(allocator: std.mem.Allocator) ![]const []const u8 {
     var dir_buffer: [std.posix.PATH_MAX]u8 = undefined;
-    var dir = try std.Io.Dir.openDirAbsolute(global_init.io, try get_keybind_namespaces_directory(&dir_buffer), .{ .iterate = true });
+    var dir = try std.Io.Dir.openDirAbsolute(global_init.io, try get_keybind_namespaces_directory(&dir_buffer, null), .{ .iterate = true });
     defer dir.close(global_init.io);
     var result: std.ArrayList([]const u8) = .empty;
     var iter = dir.iterate();
@@ -1379,7 +1380,7 @@ fn write_config_file_atomic(file_name: []const u8, content: []const u8) !void {
 
 pub fn list_themes(allocator: std.mem.Allocator) ![]const []const u8 {
     var dir_buffer: [std.posix.PATH_MAX]u8 = undefined;
-    const theme_directory = try get_theme_directory(&dir_buffer);
+    const theme_directory = try get_theme_directory(&dir_buffer, null);
     var dir = std.Io.Dir.openDirAbsolute(global_init.io, theme_directory, .{ .iterate = true }) catch |e| switch (e) {
         error.FileNotFound => return &.{},
         else => return e,
@@ -1396,8 +1397,8 @@ pub fn list_themes(allocator: std.mem.Allocator) ![]const []const u8 {
     return result.toOwnedSlice(allocator);
 }
 
-pub fn get_config_dir() ConfigDirError![]const u8 {
-    return get_app_config_dir(application_name);
+pub fn get_config_dir(effective_var: ?*?[]const u8) ConfigDirError![]const u8 {
+    return get_app_config_dir(application_name, effective_var);
 }
 
 pub const ConfigDirError = error{
@@ -1419,28 +1420,34 @@ fn create_dir_path(io: std.Io, path: []const u8) std.Io.Dir.CreateDirPathError!v
     };
 }
 
-fn get_app_config_dir(appname: []const u8) ConfigDirError![]const u8 {
+fn get_app_config_dir(appname: []const u8, effective_var_: ?*?[]const u8) ConfigDirError![]const u8 {
     const local = struct {
         var config_dir_buffer: [std.posix.PATH_MAX]u8 = undefined;
         var config_dir: ?[]const u8 = null;
+        var effective_var: ?[]const u8 = null;
     };
     const io = get_io();
     const environ = get_init().environ_map;
     const config_dir = if (local.config_dir) |dir|
         dir
-    else if (environ.get("FLOW_CONFIG_DIR")) |dir| ret: {
+    else if (get_flow_env(.CONFIG_DIR, &local.effective_var)) |dir| ret: {
         break :ret try std.fmt.bufPrint(&local.config_dir_buffer, "{s}", .{dir});
     } else if (environ.get("XDG_CONFIG_HOME")) |xdg| ret: {
+        local.effective_var = "XDG_CONFIG_HOME";
         break :ret try std.fmt.bufPrint(&local.config_dir_buffer, "{s}{c}{s}", .{ xdg, sep, appname });
     } else if (environ.get("HOME")) |home| ret: {
+        local.effective_var = "HOME";
         break :ret try std.fmt.bufPrint(&local.config_dir_buffer, "{s}{c}.config{c}{s}", .{ home, sep, sep, appname });
     } else if (builtin.os.tag == .windows) ret: {
         if (environ.get("APPDATA")) |appdata| {
+            local.effective_var = "APPDATA";
             break :ret try std.fmt.bufPrint(&local.config_dir_buffer, "{s}{c}{s}", .{ appdata, sep, appname });
         } else return error.AppConfigDirUnavailable;
     } else return error.AppConfigDirUnavailable;
 
     local.config_dir = config_dir;
+    if (effective_var_) |p| p.* = local.effective_var;
+
     create_dir_path(io, config_dir) catch
         return make_dir_error(config_dir, error.MakeConfigDirFailed);
 
@@ -1453,31 +1460,38 @@ fn get_app_config_dir(appname: []const u8) ConfigDirError![]const u8 {
     return config_dir;
 }
 
-pub fn get_cache_dir() ![]const u8 {
-    return get_app_cache_dir(application_name);
+pub fn get_cache_dir(effective_var: ?*?[]const u8) ![]const u8 {
+    return get_app_cache_dir(application_name, effective_var);
 }
 
-fn get_app_cache_dir(appname: []const u8) ![]const u8 {
+fn get_app_cache_dir(appname: []const u8, effective_var_: ?*?[]const u8) ![]const u8 {
     const local = struct {
         var cache_dir_buffer: [std.posix.PATH_MAX]u8 = undefined;
         var cache_dir: ?[]const u8 = null;
+        var effective_var: ?[]const u8 = null;
     };
     const io = get_io();
     const environ = get_init().environ_map;
     const cache_dir = if (local.cache_dir) |dir|
         dir
-    else if (environ.get("XDG_CACHE_HOME")) |xdg| ret: {
+    else if (get_flow_env(.CACHE_DIR, &local.effective_var)) |dir| ret: {
+        break :ret try std.fmt.bufPrint(&local.cache_dir_buffer, "{s}", .{dir});
+    } else if (environ.get("XDG_CACHE_HOME")) |xdg| ret: {
+        local.effective_var = "XDG_CACHE_HOME";
         break :ret try std.fmt.bufPrint(&local.cache_dir_buffer, "{s}{c}{s}", .{ xdg, sep, appname });
     } else if (environ.get("HOME")) |home| ret: {
+        local.effective_var = "HOME";
         break :ret try std.fmt.bufPrint(&local.cache_dir_buffer, "{s}{c}.cache{c}{s}", .{ home, sep, sep, appname });
     } else if (builtin.os.tag == .windows) ret: {
         if (environ.get("APPDATA")) |appdata| {
+            local.effective_var = "APPDATA";
             break :ret try std.fmt.bufPrint(&local.cache_dir_buffer, "{s}{c}{s}", .{ appdata, sep, appname });
         } else return error.AppCacheDirUnavailable;
     } else return error.AppCacheDirUnavailable;
 
     local.cache_dir = cache_dir;
     create_dir_path(io, cache_dir) catch |e| return make_dir_error(cache_dir, e);
+    if (effective_var_) |p| p.* = local.effective_var;
     return cache_dir;
 }
 
@@ -1528,31 +1542,38 @@ pub fn default_screenshot_path(allocator: std.mem.Allocator, buf: []u8) ![]const
     });
 }
 
-pub fn get_state_dir() ![]const u8 {
-    return get_app_state_dir(application_name);
+pub fn get_state_dir(effective_var: ?*?[]const u8) ![]const u8 {
+    return get_app_state_dir(application_name, effective_var);
 }
 
-fn get_app_state_dir(appname: []const u8) ![]const u8 {
+fn get_app_state_dir(appname: []const u8, effective_var_: ?*?[]const u8) ![]const u8 {
     const local = struct {
         var state_dir_buffer: [std.posix.PATH_MAX]u8 = undefined;
         var state_dir: ?[]const u8 = null;
+        var effective_var: ?[]const u8 = null;
     };
     const io = get_io();
     const environ = get_init().environ_map;
     const state_dir = if (local.state_dir) |dir|
         dir
-    else if (environ.get("XDG_STATE_HOME")) |xdg| ret: {
+    else if (get_flow_env(.STATE_DIR, &local.effective_var)) |dir| ret: {
+        break :ret try std.fmt.bufPrint(&local.state_dir_buffer, "{s}", .{dir});
+    } else if (environ.get("XDG_STATE_HOME")) |xdg| ret: {
+        local.effective_var = "XDG_STATE_HOME";
         break :ret try std.fmt.bufPrint(&local.state_dir_buffer, "{s}{c}{s}", .{ xdg, sep, appname });
     } else if (environ.get("HOME")) |home| ret: {
+        local.effective_var = "HOME";
         break :ret try std.fmt.bufPrint(&local.state_dir_buffer, "{s}{c}.local{c}state{c}{s}", .{ home, sep, sep, sep, appname });
     } else if (builtin.os.tag == .windows) ret: {
         if (environ.get("APPDATA")) |appdata| {
+            local.effective_var = "APPDATA";
             break :ret try std.fmt.bufPrint(&local.state_dir_buffer, "{s}{c}{s}", .{ appdata, sep, appname });
         } else return error.AppCacheDirUnavailable;
     } else return error.AppCacheDirUnavailable;
 
     local.state_dir = state_dir;
     create_dir_path(io, state_dir) catch |e| return make_dir_error(state_dir, e);
+    if (effective_var_) |p| p.* = local.effective_var;
     return state_dir;
 }
 
@@ -1561,7 +1582,7 @@ fn get_app_config_file_name(appname: []const u8, comptime base_name: []const u8,
 }
 
 fn get_app_config_dir_file_name(appname: []const u8, comptime config_file_name: []const u8, buffer: []u8) ConfigDirError![]const u8 {
-    return std.fmt.bufPrint(buffer, "{s}{c}{s}", .{ try get_app_config_dir(appname), sep, config_file_name });
+    return std.fmt.bufPrint(buffer, "{s}{c}{s}", .{ try get_app_config_dir(appname, null), sep, config_file_name });
 }
 
 pub fn get_config_file_name(T: type, buffer: []u8) ![]const u8 {
@@ -1599,7 +1620,7 @@ fn get_sessions_dir() ![]const u8 {
         var dir: ?[]const u8 = null;
     };
     if (local.dir) |dir| return dir;
-    const dir = try std.fmt.bufPrint(&local.dir_buffer, "{s}{c}sessions", .{ try get_app_state_dir(application_name), sep });
+    const dir = try std.fmt.bufPrint(&local.dir_buffer, "{s}{c}sessions", .{ try get_app_state_dir(application_name, null), sep });
     create_dir_path(get_io(), dir) catch |e| return make_dir_error(dir, e);
     local.dir = dir;
     return dir;
@@ -1611,7 +1632,7 @@ fn get_rc_socket_dir() ![]const u8 {
         var dir: ?[]const u8 = null;
     };
     if (local.dir) |dir| return dir;
-    const dir = try std.fmt.bufPrint(&local.dir_buffer, "{s}{c}run", .{ try get_app_state_dir(application_name), sep });
+    const dir = try std.fmt.bufPrint(&local.dir_buffer, "{s}{c}run", .{ try get_app_state_dir(application_name, null), sep });
     create_dir_path(get_io(), dir) catch |e| return make_dir_error(dir, e);
     local.dir = dir;
     return dir;
@@ -1729,13 +1750,34 @@ fn get_rc_socket_path(server: ?[]const u8, buf: []u8) !?[]const u8 {
     return try resolve_rc_socket_name(name, buf);
 }
 
-fn get_flow_terminal(connect_path: []const u8) ?u64 {
+const FlowEnv = enum {
+    CONFIG_DIR,
+    CACHE_DIR,
+    STATE_DIR,
+    KEYS_DIR,
+    THEMES_DIR,
+    SOCKET,
+    TERMINAL,
+};
+
+fn get_flow_env(comptime value: FlowEnv, effective_var: ?*?[]const u8) ?[]const u8 {
     const environ = get_init().environ_map;
-    const socket = environ.get("FLOW_SOCKET") orelse return null;
+    const value_tag = @tagName(value);
+    return if (environ.get(application_domain_prefix ++ "_" ++ value_tag)) |env| ret: {
+        if (effective_var) |p| p.* = application_domain_prefix ++ "_" ++ value_tag;
+        break :ret env;
+    } else if (environ.get("FLOW_" ++ value_tag)) |env| ret: {
+        if (effective_var) |p| p.* = "FLOW_" ++ value_tag;
+        break :ret env;
+    } else null;
+}
+
+fn get_flow_terminal(connect_path: []const u8) ?u64 {
+    const socket = get_flow_env(.SOCKET, null) orelse return null;
     var buf: [std.posix.PATH_MAX]u8 = undefined;
     const socket_path = resolve_rc_socket_name(socket, &buf) catch return null;
     if (!std.mem.eql(u8, socket_path, connect_path)) return null;
-    return std.fmt.parseInt(u64, environ.get("FLOW_TERMINAL") orelse return null, 10) catch null;
+    return std.fmt.parseInt(u64, get_flow_env(.TERMINAL, null) orelse return null, 10) catch null;
 }
 
 fn resolve_rc_socket_name(name: []const u8, buf: []u8) ![]const u8 {
@@ -1755,19 +1797,23 @@ pub fn get_session_file_name(allocator: std.mem.Allocator, project_dir: []const 
     return stream.toOwnedSlice();
 }
 
-fn get_runtime_dir() ![]const u8 {
+fn get_runtime_dir(effective_var_: ?*?[]const u8) ![]const u8 {
     const local = struct {
         var dir_buffer: [std.posix.PATH_MAX]u8 = undefined;
         var dir: ?[]const u8 = null;
+        var effective_var: ?[]const u8 = null;
     };
-    if (local.dir) |dir| return dir;
+    if (local.dir) |dir| {
+        if (effective_var_) |p| p.* = local.effective_var;
+        return dir;
+    }
     const environ = get_init().environ_map;
-    const dir = if (environ.get("XDG_RUNTIME_DIR")) |xdg|
-        try std.fmt.bufPrint(&local.dir_buffer, "{s}{c}{s}", .{ xdg, sep, application_name })
-    else
-        return get_app_state_dir(application_name);
+    const dir = if (environ.get("XDG_RUNTIME_DIR")) |xdg| ret: {
+        break :ret try std.fmt.bufPrint(&local.dir_buffer, "{s}{c}{s}", .{ xdg, sep, application_name });
+    } else try get_app_state_dir(application_name, &local.effective_var);
     create_dir_path(get_io(), dir) catch |e| return make_dir_error(dir, e);
     local.dir = dir;
+    if (effective_var_) |p| p.* = local.effective_var;
     return dir;
 }
 
@@ -1779,7 +1825,7 @@ pub fn get_pid() i32 {
 }
 
 pub fn get_restart_session_file_name(allocator: std.mem.Allocator) ![:0]const u8 {
-    return std.fmt.allocPrintSentinel(allocator, "{s}{c}restart-{d}", .{ try get_runtime_dir(), sep, get_pid() }, 0);
+    return std.fmt.allocPrintSentinel(allocator, "{s}{c}restart-{d}", .{ try get_runtime_dir(null), sep, get_pid() }, 0);
 }
 
 fn pending_restart_session_file() ?[:0]const u8 {
@@ -1788,31 +1834,31 @@ fn pending_restart_session_file() ?[:0]const u8 {
 
 const keybind_dir = "keys";
 
-pub fn get_keybind_namespaces_directory(buffer: []u8) ![]const u8 {
-    if (get_init().environ_map.get("FLOW_KEYS_DIR")) |dir| {
+pub fn get_keybind_namespaces_directory(buffer: []u8, effective_var: ?*?[]const u8) ![]const u8 {
+    if (get_flow_env(.KEYS_DIR, effective_var)) |dir| {
         return try std.fmt.bufPrint(buffer, "{s}", .{dir});
     }
-    return try std.fmt.bufPrint(buffer, "{s}{c}{s}", .{ try get_app_config_dir(application_name), sep, keybind_dir });
+    return try std.fmt.bufPrint(buffer, "{s}{c}{s}", .{ try get_app_config_dir(application_name, effective_var), sep, keybind_dir });
 }
 
 pub fn get_keybind_namespace_file_name(namespace_name: []const u8, buffer: []u8) ![]const u8 {
     var dir_buffer: [std.posix.PATH_MAX]u8 = undefined;
-    const dir = try get_keybind_namespaces_directory(&dir_buffer);
+    const dir = try get_keybind_namespaces_directory(&dir_buffer, null);
     return try std.fmt.bufPrint(buffer, "{s}{c}{s}.json", .{ dir, sep, namespace_name });
 }
 
 const theme_dir = "themes";
 
-pub fn get_theme_directory(buffer: []u8) ![]const u8 {
-    if (get_init().environ_map.get("FLOW_THEMES_DIR")) |dir| {
+pub fn get_theme_directory(buffer: []u8, effective_var: ?*?[]const u8) ![]const u8 {
+    if (get_flow_env(.THEMES_DIR, effective_var)) |dir| {
         return try std.fmt.bufPrint(buffer, "{s}", .{dir});
     }
-    return try std.fmt.bufPrint(buffer, "{s}{c}{s}", .{ try get_app_config_dir(application_name), sep, theme_dir });
+    return try std.fmt.bufPrint(buffer, "{s}{c}{s}", .{ try get_app_config_dir(application_name, effective_var), sep, theme_dir });
 }
 
 pub fn get_theme_file_name(theme_name: []const u8, buffer: []u8) ![]const u8 {
     var dir_buffer: [std.posix.PATH_MAX]u8 = undefined;
-    const dir = try get_theme_directory(&dir_buffer);
+    const dir = try get_theme_directory(&dir_buffer, null);
     return try std.fmt.bufPrint(buffer, "{s}{c}{s}.json", .{ dir, sep, theme_name });
 }
 
@@ -1938,6 +1984,16 @@ const preserved_gui_environment = [_][]const u8{
     "XDG_DATA_HOME",
     "XDG_STATE_HOME",
     "XDG_CACHE_HOME",
+    application_domain_prefix ++ "_STATE_DIR",
+    application_domain_prefix ++ "_CACHE_DIR",
+    application_domain_prefix ++ "_CONFIG_DIR",
+    application_domain_prefix ++ "_KEYS_DIR",
+    application_domain_prefix ++ "_THEMES_DIR",
+    "FLOW_STATE_DIR",
+    "FLOW_CACHE_DIR",
+    "FLOW_CONFIG_DIR",
+    "FLOW_KEYS_DIR",
+    "FLOW_THEMES_DIR",
     "WAYLAND_DISPLAY",
     "XDG_RUNTIME_DIR",
     "DISPLAY",

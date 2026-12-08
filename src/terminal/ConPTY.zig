@@ -139,7 +139,7 @@ pub const package: Package = blk: {
 };
 
 pub fn download_dir(allocator: std.mem.Allocator) ![]u8 {
-    return std.fs.path.join(allocator, &.{ try root.get_state_dir(), "conpty", package.version });
+    return std.fs.path.join(allocator, &.{ try root.get_state_dir(null), "conpty", package.version });
 }
 
 var api_: ?Api = null;

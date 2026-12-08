@@ -151,7 +151,7 @@ pub fn write(profile: Profile, id: []const u8) WriteError!void {
     const io = root.get_io();
     var dir_buf: [std.posix.PATH_MAX]u8 = undefined;
     const dir_path = std.fmt.bufPrint(&dir_buf, "{s}{c}{s}", .{
-        root.get_config_dir() catch return error.ConfigDirUnavailable,
+        root.get_config_dir(null) catch return error.ConfigDirUnavailable,
         std.fs.path.sep,
         profiles_dir_name,
     }) catch return error.ConfigDirUnavailable;
@@ -218,7 +218,7 @@ fn id_from_name(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
 pub fn is_profile_file(path: []const u8) bool {
     var buf: [std.posix.PATH_MAX]u8 = undefined;
     const dir = std.fmt.bufPrint(&buf, "{s}{c}{s}{c}", .{
-        root.get_config_dir() catch return false,
+        root.get_config_dir(null) catch return false,
         std.fs.path.sep,
         profiles_dir_name,
         std.fs.path.sep,
@@ -237,7 +237,7 @@ pub fn get_default(allocator: std.mem.Allocator) !Profile {
 }
 
 fn get_profiles_dir(allocator: std.mem.Allocator) ![]u8 {
-    return std.fs.path.join(allocator, &.{ try root.get_config_dir(), profiles_dir_name });
+    return std.fs.path.join(allocator, &.{ try root.get_config_dir(null), profiles_dir_name });
 }
 
 fn collect_ids(allocator: std.mem.Allocator, dir_path: []const u8) !std.ArrayList([]const u8) {

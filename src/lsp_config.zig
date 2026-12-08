@@ -56,7 +56,7 @@ pub fn get_settings_file_path(project: ?[]const u8, lsp_name: []const u8, scope:
 pub fn get_log_file_path(allocator_: std.mem.Allocator, lsp_name: []const u8) ![]u8 {
     var stream: std.Io.Writer.Allocating = .init(allocator_);
     defer stream.deinit();
-    try stream.writer.print("{s}{c}lsp-{s}.log", .{ try root.get_state_dir(), std.fs.path.sep, lsp_name });
+    try stream.writer.print("{s}{c}lsp-{s}.log", .{ try root.get_state_dir(null), std.fs.path.sep, lsp_name });
     return stream.toOwnedSlice();
 }
 
@@ -76,7 +76,7 @@ fn get_config_dir_path(project: ?[]const u8, scope: Scope, mode: Mode) ![]u8 {
     var stream: std.Io.Writer.Allocating = .init(allocator);
     defer stream.deinit();
     const writer = &stream.writer;
-    try writer.writeAll(try root.get_config_dir());
+    try writer.writeAll(try root.get_config_dir(null));
     try writer.writeByte(std.fs.path.sep);
     switch (scope) {
         .project => {

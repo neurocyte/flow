@@ -102,13 +102,13 @@ const dummy = struct {
         @panic("dummy get_now call");
     }
 
-    pub fn get_state_dir() ![]const u8 {
+    pub fn get_state_dir(_: ?*?[]const u8) ![]const u8 {
         if (@import("builtin").is_test)
             return error.DummyRoot;
         @panic("dummy get_state_dir call");
     }
 
-    pub fn get_cache_dir() ![]const u8 {
+    pub fn get_cache_dir(_: ?*?[]const u8) ![]const u8 {
         @panic("dummy get_cache_dir call");
     }
 
@@ -124,7 +124,7 @@ const dummy = struct {
         @panic("dummy default_screenshot_path call");
     }
 
-    pub fn get_config_dir() ConfigDirError![]const u8 {
+    pub fn get_config_dir(_: ?*?[]const u8) ConfigDirError![]const u8 {
         @panic("dummy get_state_dir call");
     }
 
@@ -160,10 +160,10 @@ const dummy = struct {
     pub fn get_keybind_namespace_file_name(_: []const u8, _: []u8) ![]const u8 {
         @panic("dummy get_keybind_namespace_file_name call");
     }
-    pub fn get_keybind_namespaces_directory(_: []u8) ![]const u8 {
+    pub fn get_keybind_namespaces_directory(_: []u8, _: ?*?[]const u8) ![]const u8 {
         @panic("dummy get_keybind_namespaces_directory call");
     }
-    pub fn get_theme_directory(_: []u8) ![]const u8 {
+    pub fn get_theme_directory(_: []u8, _: ?*?[]const u8) ![]const u8 {
         @panic("dummy get_theme_directory call");
     }
 

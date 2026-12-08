@@ -122,7 +122,7 @@ fn get_config_dir_path(io: std.Io, allocator: std.mem.Allocator) ![]u8 {
     var stream: std.Io.Writer.Allocating = .init(allocator);
     defer stream.deinit();
     const writer = &stream.writer;
-    _ = try writer.writeAll(try root.get_config_dir());
+    _ = try writer.writeAll(try root.get_config_dir(null));
     _ = try writer.writeByte(std.fs.path.sep);
     _ = try writer.writeAll("file_type");
     _ = try writer.writeByte(std.fs.path.sep);
