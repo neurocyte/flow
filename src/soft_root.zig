@@ -60,28 +60,9 @@ pub const root = struct {
     pub const shorten_path = if (@hasDecl(hard_root, "shorten_path")) hard_root.shorten_path else dummy.shorten_path;
 
     pub const max_diff_lines = if (@hasDecl(hard_root, "max_diff_lines")) hard_root.max_diff_lines else dummy.max_diff_lines;
-
-    pub const FlowEnv = if (@hasDecl(hard_root, "FlowEnv")) hard_root.FlowEnv else dummy.FlowEnv;
-    pub const get_flow_env = if (@hasDecl(hard_root, "get_flow_env")) hard_root.get_flow_env else dummy.get_flow_env;
-    pub const get_flow_env_export_name = if (@hasDecl(hard_root, "get_flow_env_export_name")) hard_root.get_flow_env_export_name else dummy.get_flow_env_export_name;
-    pub const parse_flow_env_name = if (@hasDecl(hard_root, "parse_flow_env_name")) hard_root.parse_flow_env_name else dummy.parse_flow_env_name;
 };
 
 const dummy = struct {
-    pub const FlowEnv = enum { SOCKET, TERMINAL };
-
-    pub fn get_flow_env(_: FlowEnv, _: ?*?[]const u8) ?[]const u8 {
-        @panic("dummy get_flow_env call");
-    }
-
-    pub fn get_flow_env_export_name(_: FlowEnv) []const u8 {
-        @panic("dummy get_flow_env_export_name call");
-    }
-
-    pub fn parse_flow_env_name(_: []const u8) ?FlowEnv {
-        return null;
-    }
-
     pub const version = "dummy-version";
     pub const version_number = "dummy-version";
     pub const version_info = "dummy-version_info";

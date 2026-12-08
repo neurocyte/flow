@@ -356,6 +356,10 @@ pub fn build_exe(
         .root_source_file = b.path("src/time_fmt.zig"),
     });
 
+    const vars_mod = b.createModule(.{
+        .root_source_file = b.path("src/vars.zig"),
+    });
+
     const config_mod = b.createModule(.{
         .root_source_file = b.path("src/config.zig"),
         .imports = &.{
@@ -1534,6 +1538,7 @@ pub fn build_exe(
             .{ .name = "cbor", .module = cbor_mod },
             .{ .name = "log", .module = log_mod },
             .{ .name = "soft_root", .module = soft_root_mod },
+            .{ .name = "vars", .module = vars_mod },
             .{ .name = "command_line", .module = command_line_mod },
             .{ .name = "bin_path", .module = bin_path_mod },
         },
@@ -1631,6 +1636,7 @@ pub fn build_exe(
             .{ .name = "FileStore", .module = FileStore_mod },
             .{ .name = "EditSet", .module = EditSet_mod },
             .{ .name = "soft_root", .module = soft_root_mod },
+            .{ .name = "vars", .module = vars_mod },
             .{ .name = "crash", .module = crash_mod },
             .{ .name = "file_link", .module = file_link_mod },
             .{ .name = "renderer", .module = renderer_mod },
@@ -1718,6 +1724,7 @@ pub fn build_exe(
     exe.root_module.addImport("flags", flags_dep.module("flags"));
     exe.root_module.addImport("zeit", zeit_mod);
     exe.root_module.addImport("cbor", cbor_mod);
+    exe.root_module.addImport("vars", vars_mod);
     exe.root_module.addImport("config", config_mod);
     exe.root_module.addImport("text_manip", text_manip_mod);
     exe.root_module.addImport("argv", argv_mod);
@@ -1810,6 +1817,7 @@ pub fn build_exe(
     check_exe.root_module.addImport("zeit", zeit_mod);
     check_exe.root_module.addImport("cbor", cbor_mod);
     check_exe.root_module.addImport("config", config_mod);
+    check_exe.root_module.addImport("vars", vars_mod);
     check_exe.root_module.addImport("text_manip", text_manip_mod);
     check_exe.root_module.addImport("argv", argv_mod);
     check_exe.root_module.addImport("Buffer", Buffer_mod);

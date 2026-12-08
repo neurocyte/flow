@@ -8,6 +8,7 @@ const argv = @import("argv");
 const bin_path = @import("bin_path");
 const vaxis = @import("renderer").vaxis;
 const root = @import("root");
+const vars = @import("vars");
 const builtin = @import("builtin");
 
 const tui = @import("tui.zig");
@@ -61,7 +62,7 @@ fn init(io: std.Io, allocator: std.mem.Allocator, cmd_argv: []const []const u8, 
 
     const self = try Manager.create(env, on_exit);
     var id_buf: [20]u8 = undefined;
-    try self.env.put(root.get_flow_env_export_name(.TERMINAL), std.fmt.bufPrint(&id_buf, "{d}", .{self.id}) catch unreachable);
+    try self.env.put(vars.Flow.TERMINAL.export_name(), std.fmt.bufPrint(&id_buf, "{d}", .{self.id}) catch unreachable);
     self.vt = try Terminal.init(
         io,
         allocator,
@@ -532,7 +533,7 @@ pub fn prepare_cmd(allocator: std.mem.Allocator, ctx: command.Context, profile_o
     try env.put("TERM", tui.config().terminal_TERM);
     try env.put("COLORTERM", "truecolor");
     const rc_socket = tp.env.get().str("rc-socket");
-    if (rc_socket.len > 0) try env.put(root.get_flow_env_export_name(.SOCKET), rc_socket);
+    if (rc_socket.len > 0) try env.put(vars.Flow.SOCKET.export_name(), rc_socket);
     // COLORFGBG tells apps whether the terminal background is dark or light
     try env.put("COLORFGBG", switch (tui.active_color_scheme()) {
         .dark => "15;0",

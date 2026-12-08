@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const build_options = @import("build_options");
 const tp = @import("thespian");
 const root = @import("soft_root").root;
+const vars = @import("vars");
 const file_watcher = @import("file_watcher");
 const cbor = @import("cbor");
 const project_manager = @import("project_manager");
@@ -232,7 +233,7 @@ fn write_environment(writer: *std.Io.Writer) std.Io.Writer.Error!void {
     const environ = root.get_init().environ_map;
     var buffer: [std.posix.PATH_MAX]u8 = undefined;
     try writer.writeAll("\nenvironment:\n\n");
-    for (std.enums.values(root.FlowEnv)) |value| {
+    for (std.enums.values(vars.Flow)) |value| {
         var effective_var: ?[]const u8 = null;
         const effective_value = switch (value) {
             .CONFIG_DIR => root.get_config_dir(&effective_var) catch null,
@@ -242,10 +243,10 @@ fn write_environment(writer: *std.Io.Writer) std.Io.Writer.Error!void {
             .THEMES_DIR => root.get_theme_directory(&buffer, &effective_var) catch null,
             .SOCKET => {
                 const rc_socket = tp.env.get().str("rc-socket");
-                try writer.print("{s}: {s}\n", .{ root.get_flow_env_export_name(.SOCKET), if (rc_socket.len > 0) rc_socket else "(not set)" });
+                try writer.print("{s}: {s}\n", .{ vars.Flow.SOCKET.export_name(), if (rc_socket.len > 0) rc_socket else "(not set)" });
                 continue;
             },
-            .TERMINAL => root.get_flow_env(.TERMINAL, &effective_var) orelse {
+            .TERMINAL => vars.Flow.TERMINAL.get(&effective_var) orelse {
                 try writer.print("{s}: (not set)\n", .{value.names().short});
                 continue;
             },

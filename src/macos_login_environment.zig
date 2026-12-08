@@ -5,7 +5,7 @@ const posix = std.posix;
 const timeout_ms = 2000;
 const begin_marker = "__FLOW_LOGIN_ENVIRONMENT__";
 const command = "/usr/bin/printf " ++ begin_marker ++ "; exec /usr/bin/env -0";
-const done_marker = @import("root").application_domain_prefix ++ "_LOGIN_ENVIRONMENT";
+const done_marker = @import("vars").Flow.long("LOGIN_ENVIRONMENT");
 const skip = [_][]const u8{ "_", "PWD", "OLDPWD", "SHLVL", "TERM", done_marker };
 
 /// re-exec with the login shell environment

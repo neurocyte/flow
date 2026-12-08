@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const root = @import("soft_root").root;
+const vars = @import("vars");
 const tp = @import("thespian");
 const cbor = @import("cbor");
 const log = @import("log");
@@ -64,8 +65,8 @@ pub fn child_env(allocator: std.mem.Allocator) error{OutOfMemory}!?std.process.E
     if (rc_socket.len == 0) return null;
     var env = try root.get_init().environ_map.clone(allocator);
     errdefer env.deinit();
-    try env.put(root.get_flow_env_export_name(.SOCKET), rc_socket);
-    _ = env.swapRemove(root.get_flow_env_export_name(.TERMINAL));
+    try env.put(vars.Flow.SOCKET.export_name(), rc_socket);
+    _ = env.swapRemove(vars.Flow.TERMINAL.export_name());
     return env;
 }
 

@@ -9,6 +9,7 @@ const builtin = @import("builtin");
 const bin_path = @import("bin_path");
 const sep = std.fs.path.sep;
 
+const vars = @import("vars");
 const list_languages = @import("list_languages.zig");
 const ScriptExecutor = @import("ScriptExecutor.zig");
 const StdinReader = @import("StdinReader.zig");
@@ -31,8 +32,6 @@ pub const application_name = "flow";
 pub const application_title = "Flow Control";
 pub const application_subtext = "a programmer's text editor";
 pub const application_description = application_title ++ ": " ++ application_subtext;
-pub const application_variable_prefix = "FLOW";
-pub const application_domain_prefix = "DEV_FLOW_CONTROL";
 
 pub const std_options: std.Options = .{
     .log_level = if (builtin.mode == .debug) .debug else .info,
@@ -58,7 +57,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     _ = attach_parent_console();
 
     if (builtin.os.tag == .macos) macos_desktop_launch();
-    init_export_long_form_names();
+    vars.Flow.init_export_long_form_names();
 
     if (builtin.os.tag == .linux) {
         // drain stdin so we don't pickup junk from previous application/shell
@@ -83,7 +82,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
             .debug_dump_on_error = "Dump stack traces on errors",
             .debug_socket = "Enable debug console on a unix socket",
             .server = "Remote control socket: absolute path, name in the default directory or 'disable'",
-            .connect = "Remote control socket to connect to: absolute path, name or 'disable' (overrides " ++ FlowEnv.SOCKET.names().short ++ ")",
+            .connect = "Remote control socket to connect to: absolute path, name or 'disable' (overrides " ++ vars.Flow.SOCKET.names().short ++ ")",
             .no_connect = "Do not connect to a remote instance (same as --connect disable)",
             .wait = "Wait for remote instance (default)",
             .no_wait = "Do not wait for remote instance",
@@ -466,13 +465,13 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     var connect_env_var: ?[]const u8 = null;
     const connect = if (args.connect) |name|
         if (std.mem.eql(u8, name, "disable")) null else name
-    else if (get_flow_env(.SOCKET, &connect_env_var)) |v| if (v.len > 0) v else null else null;
+    else if (vars.Flow.SOCKET.get(&connect_env_var)) |v| if (v.len > 0) v else null else null;
     const stdin_input = if (args.no_stdin) null else StdinReader.detect(io);
     StdinReader.restore_console_input();
     const create_buffer = stdin_input != null or args.new_file or args.scratch or args.file_name != null;
     if (args.language) |s| if (!create_buffer) env.str_set("language", s);
     const connect_path = if (connect) |name| resolve_rc_socket_name(name, &rc_connect_buf) catch |e| {
-        std.debug.print("invalid {s} value: '{s}': {t}\n", .{ if (args.connect != null) "--connect" else connect_env_var orelse FlowEnv.SOCKET.names().short, name, e });
+        std.debug.print("invalid {s} value: '{s}': {t}\n", .{ if (args.connect != null) "--connect" else connect_env_var orelse vars.Flow.SOCKET.names().short, name, e });
         exit(1);
     } else null;
 
@@ -1433,7 +1432,7 @@ fn get_app_config_dir(appname: []const u8, effective_var_: ?*?[]const u8) Config
     const environ = get_init().environ_map;
     const config_dir = if (local.config_dir) |dir|
         dir
-    else if (get_flow_env(.CONFIG_DIR, &local.effective_var)) |dir| ret: {
+    else if (vars.Flow.CONFIG_DIR.get(&local.effective_var)) |dir| ret: {
         break :ret try std.fmt.bufPrint(&local.config_dir_buffer, "{s}", .{dir});
     } else if (environ.get("XDG_CONFIG_HOME")) |xdg| ret: {
         local.effective_var = "XDG_CONFIG_HOME";
@@ -1477,7 +1476,7 @@ fn get_app_cache_dir(appname: []const u8, effective_var_: ?*?[]const u8) ![]cons
     const environ = get_init().environ_map;
     const cache_dir = if (local.cache_dir) |dir|
         dir
-    else if (get_flow_env(.CACHE_DIR, &local.effective_var)) |dir| ret: {
+    else if (vars.Flow.CACHE_DIR.get(&local.effective_var)) |dir| ret: {
         break :ret try std.fmt.bufPrint(&local.cache_dir_buffer, "{s}", .{dir});
     } else if (environ.get("XDG_CACHE_HOME")) |xdg| ret: {
         local.effective_var = "XDG_CACHE_HOME";
@@ -1559,7 +1558,7 @@ fn get_app_state_dir(appname: []const u8, effective_var_: ?*?[]const u8) ![]cons
     const environ = get_init().environ_map;
     const state_dir = if (local.state_dir) |dir|
         dir
-    else if (get_flow_env(.STATE_DIR, &local.effective_var)) |dir| ret: {
+    else if (vars.Flow.STATE_DIR.get(&local.effective_var)) |dir| ret: {
         break :ret try std.fmt.bufPrint(&local.state_dir_buffer, "{s}", .{dir});
     } else if (environ.get("XDG_STATE_HOME")) |xdg| ret: {
         local.effective_var = "XDG_STATE_HOME";
@@ -1682,7 +1681,7 @@ fn list_servers(allocator: std.mem.Allocator, stdout: *std.Io.Writer, stderr: *s
         .not_responding => try stderr.print("{s}: not responding\n", .{result.path}),
         .failed => if (is_stale_socket(io, result.path, inode)) {
             const environ = get_init().environ_map;
-            if (environ.get(application_domain_prefix ++ "_NO_CLEANUP")) |_| {
+            if (environ.get(vars.Flow.long("NO_CLEANUP"))) |_| {
                 try stderr.print("found stale socket {s}\n", .{result.path});
             } else {
                 try std.Io.Dir.deleteFileAbsolute(io, result.path);
@@ -1753,77 +1752,12 @@ fn get_rc_socket_path(server: ?[]const u8, buf: []u8) !?[]const u8 {
     return try resolve_rc_socket_name(name, buf);
 }
 
-pub const FlowEnv = enum {
-    CONFIG_DIR,
-    CACHE_DIR,
-    STATE_DIR,
-    KEYS_DIR,
-    THEMES_DIR,
-    SOCKET,
-    TERMINAL,
-    pub fn names(value: @This()) struct { long: []const u8, short: []const u8 } {
-        return switch (value) {
-            inline else => |tag| .{
-                .long = application_domain_prefix ++ "_" ++ @tagName(tag),
-                .short = application_variable_prefix ++ "_" ++ @tagName(tag),
-            },
-        };
-    }
-    fn preserved_on_restart(value: @This()) bool {
-        return switch (value) {
-            .CONFIG_DIR, .CACHE_DIR, .STATE_DIR, .KEYS_DIR, .THEMES_DIR => true,
-            .SOCKET, .TERMINAL => false,
-        };
-    }
-};
-
-var export_long_form_names: bool = false;
-
-fn init_export_long_form_names() void {
-    const environ = get_init().environ_map;
-    inline for (comptime std.enums.values(FlowEnv)) |value| {
-        if (environ.get(value.names().long)) |_| {
-            export_long_form_names = true;
-            return;
-        }
-    }
-}
-
-pub fn get_flow_env(value: FlowEnv, effective_var: ?*?[]const u8) ?[]const u8 {
-    const environ = get_init().environ_map;
-    const name = value.names();
-    return if (environ.get(name.long)) |env| ret: {
-        if (effective_var) |p| p.* = name.long;
-        break :ret env;
-    } else if (environ.get(name.short)) |env| ret: {
-        if (effective_var) |p| p.* = name.short;
-        break :ret env;
-    } else null;
-}
-
-pub fn get_flow_env_export_name(value: FlowEnv) []const u8 {
-    const name = value.names();
-    return if (export_long_form_names) name.long else name.short;
-}
-
-pub fn parse_flow_env_name(name: []const u8) ?FlowEnv {
-    const long_prefix = application_domain_prefix ++ "_";
-    const short_prefix = application_variable_prefix ++ "_";
-    const tag = if (std.mem.startsWith(u8, name, long_prefix))
-        name[long_prefix.len..]
-    else if (std.mem.startsWith(u8, name, short_prefix))
-        name[short_prefix.len..]
-    else
-        return null;
-    return std.meta.stringToEnum(FlowEnv, tag);
-}
-
 fn get_flow_terminal(connect_path: []const u8) ?u64 {
-    const socket = get_flow_env(.SOCKET, null) orelse return null;
+    const socket = vars.Flow.SOCKET.get(null) orelse return null;
     var buf: [std.posix.PATH_MAX]u8 = undefined;
     const socket_path = resolve_rc_socket_name(socket, &buf) catch return null;
     if (!std.mem.eql(u8, socket_path, connect_path)) return null;
-    return std.fmt.parseInt(u64, get_flow_env(.TERMINAL, null) orelse return null, 10) catch null;
+    return std.fmt.parseInt(u64, vars.Flow.TERMINAL.get(null) orelse return null, 10) catch null;
 }
 
 fn resolve_rc_socket_name(name: []const u8, buf: []u8) ![]const u8 {
@@ -1881,7 +1815,7 @@ fn pending_restart_session_file() ?[:0]const u8 {
 const keybind_dir = "keys";
 
 pub fn get_keybind_namespaces_directory(buffer: []u8, effective_var: ?*?[]const u8) ![]const u8 {
-    if (get_flow_env(.KEYS_DIR, effective_var)) |dir| {
+    if (vars.Flow.KEYS_DIR.get(effective_var)) |dir| {
         return try std.fmt.bufPrint(buffer, "{s}", .{dir});
     }
     return try std.fmt.bufPrint(buffer, "{s}{c}{s}", .{ try get_app_config_dir(application_name, effective_var), sep, keybind_dir });
@@ -1896,7 +1830,7 @@ pub fn get_keybind_namespace_file_name(namespace_name: []const u8, buffer: []u8)
 const theme_dir = "themes";
 
 pub fn get_theme_directory(buffer: []u8, effective_var: ?*?[]const u8) ![]const u8 {
-    if (get_flow_env(.THEMES_DIR, effective_var)) |dir| {
+    if (vars.Flow.THEMES_DIR.get(effective_var)) |dir| {
         return try std.fmt.bufPrint(buffer, "{s}", .{dir});
     }
     return try std.fmt.bufPrint(buffer, "{s}{c}{s}", .{ try get_app_config_dir(application_name, effective_var), sep, theme_dir });
@@ -2015,7 +1949,7 @@ fn restart_with_pkexec() noreturn {
     var argv: std.ArrayList(?[*:0]const u8) = .empty;
     argv.appendSlice(allocator, &.{ pkexec_executable.ptr, "--keep-cwd", env_executable.ptr }) catch
         restart_failed(-1);
-    for (preserved_gui_environment) |name| append_environment_value(&argv, name);
+    for (vars.preserved_gui) |name| append_environment_value(&argv, name);
     append_xauthority(&argv);
     argv.append(allocator, flow_executable.ptr) catch restart_failed(-1);
     append_restart_args(&argv) catch restart_failed(-1);
@@ -2023,27 +1957,6 @@ fn restart_with_pkexec() noreturn {
     const environ: [*:null]const ?[*:0]const u8 = @ptrCast(get_init().minimal.environ.block.slice.ptr);
     restart_failed(std.c.execve(pkexec_executable, @ptrCast(argv.items.ptr), environ));
 }
-
-const preserved_gui_environment = [_][]const u8{
-    "HOME",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_STATE_HOME",
-    "XDG_CACHE_HOME",
-} ++ preserved_flow_environment ++ [_][]const u8{
-    "WAYLAND_DISPLAY",
-    "XDG_RUNTIME_DIR",
-    "DISPLAY",
-};
-
-const preserved_flow_environment = blk: {
-    var names: []const []const u8 = &.{};
-    for (std.enums.values(FlowEnv)) |value| if (value.preserved_on_restart()) {
-        const name = value.names();
-        names = names ++ &[_][]const u8{ name.long, name.short };
-    };
-    break :blk names[0..names.len].*;
-};
 
 fn append_environment_value(argv: *std.ArrayList(?[*:0]const u8), name: []const u8) void {
     const allocator = get_init().gpa;
