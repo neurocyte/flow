@@ -580,6 +580,7 @@ pub fn build_exe(
             .{ .name = "regex", .module = regex_mod },
             .{ .name = "config", .module = config_mod },
             .{ .name = "soft_root", .module = soft_root_mod },
+            .{ .name = "EventHandler", .module = EventHandler_mod },
         },
     });
 
@@ -1857,10 +1858,12 @@ pub fn build_exe(
     tests.root_module.addImport("file_link", file_link_mod);
     tests.root_module.addImport("log", log_mod);
     tests.root_module.addImport("Buffer", Buffer_mod);
+    tests.root_module.addImport("EventHandler", EventHandler_mod);
     tests.root_module.addImport("color", color_mod);
     tests.root_module.addImport("tui", tui_mod);
     tests.root_module.addImport("EditSet", EditSet_mod);
     tests.root_module.addImport("cbor", cbor_mod);
+    tests.root_module.addImport("thespian", thespian_mod);
     tests.root_module.addImport("command", command_mod);
     tests.root_module.addImport("project_manager", project_manager_mod);
     tests.root_module.addImport("regex", regex_mod);

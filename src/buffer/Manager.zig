@@ -1,6 +1,7 @@
 const std = @import("std");
 const cbor = @import("cbor");
 const tp = @import("thespian");
+const EventHandler = @import("EventHandler");
 const get_now = @import("soft_root").root.get_now;
 const FileStore = @import("FileStore");
 const EditSet = @import("EditSet");
@@ -18,6 +19,8 @@ saves: std.AutoHashMapUnmanaged(usize, PendingSave) = .empty,
 save_groups: std.AutoHashMapUnmanaged(usize, SaveGroup) = .empty,
 loads: std.AutoHashMapUnmanaged(usize, PendingLoad) = .empty,
 listeners: std.AutoHashMapUnmanaged(*Buffer, std.ArrayList(Listener)) = .empty,
+notifying: bool = false,
+pending_events: std.ArrayList(PendingEvent) = .empty,
 shown: std.AutoHashMapUnmanaged(*Buffer, []const u8) = .empty,
 shown_hook: ?ShownHook = null,
 save_all_hook: ?SaveAllHook = null,
@@ -36,16 +39,46 @@ pub const SaveAllHook = struct {
 pub const Track = enum { none, full };
 
 pub const Listener = struct {
-    piid: tp.piid,
     id: u64,
     track: Track,
+    target: union(enum) {
+        process: tp.piid,
+        event_handler: EventHandler,
+    },
 
     pub fn send(self: Listener, event: anytype) bool {
-        const pid = tp.pid.from_id(self.piid) orelse return false;
-        defer pid.deinit();
-        pid.send(.{ "reply", self.id, event }) catch return false;
+        var buf: [tp.max_message_size]u8 = undefined;
+        const m: tp.message = if (@TypeOf(event) == tp.message) event else .{ .buf = cbor.fmtBuf(&buf, event) catch return false };
+        switch (self.target) {
+            .process => |piid| {
+                const pid = tp.pid.from_id(piid) orelse return false;
+                defer pid.deinit();
+                pid.send(.{ "reply", self.id, cbor.Raw{ .bytes = m.buf } }) catch return false;
+            },
+            .event_handler => |handler| handler.send(tp.self_pid(), m) catch |e|
+                log.err("listener {d} failed: {t}", .{ self.id, e }),
+        }
         return true;
     }
+
+    fn eql(self: Listener, other: Listener) bool {
+        if (self.id != other.id) return false;
+        return switch (self.target) {
+            .process => |piid| switch (other.target) {
+                .process => |other_piid| piid == other_piid,
+                .event_handler => false,
+            },
+            .event_handler => |handler| switch (other.target) {
+                .process => false,
+                .event_handler => |other_handler| handler.ptr == other_handler.ptr and handler.vtable == other_handler.vtable,
+            },
+        };
+    }
+};
+
+const PendingEvent = struct {
+    buffer: *Buffer,
+    message: []const u8,
 };
 
 pub const LoadError = error{ OutOfMemory, LoadNoFileName };
@@ -152,6 +185,8 @@ pub fn deinit(self: *Self) void {
     var listeners = self.listeners.valueIterator();
     while (listeners.next()) |list| list.deinit(self.allocator);
     self.listeners.deinit(self.allocator);
+    for (self.pending_events.items) |event| self.allocator.free(event.message);
+    self.pending_events.deinit(self.allocator);
     var saves = self.saves.valueIterator();
     while (saves.next()) |pending| {
         if (self.file_store) |*file_store| pending.stream.abort(file_store);
@@ -182,18 +217,71 @@ pub fn add_listener(self: *Self, buffer: *Buffer, listener: Listener) error{OutO
     if (listener.track == .none) return;
     const entry = try self.listeners.getOrPut(self.allocator, buffer);
     if (!entry.found_existing) entry.value_ptr.* = .empty;
-    for (entry.value_ptr.items) |l| if (l.piid == listener.piid and l.id == listener.id) return;
+    for (entry.value_ptr.items) |l| if (l.eql(listener)) return;
     try entry.value_ptr.append(self.allocator, listener);
 }
 
-fn notify(self: *Self, buffer: *Buffer, event: []const u8, extra: anytype) void {
+pub fn remove_listener(self: *Self, buffer: *Buffer, listener: Listener) void {
     const list = self.listeners.getPtr(buffer) orelse return;
+    for (list.items, 0..) |l, i| if (l.eql(listener)) {
+        _ = list.orderedRemove(i);
+        return;
+    };
+}
+
+fn is_listener(self: *const Self, buffer: *Buffer, listener: Listener) bool {
+    const list = self.listeners.getPtr(buffer) orelse return false;
+    for (list.items) |l| if (l.eql(listener)) return true;
+    return false;
+}
+
+fn notify(self: *Self, buffer: *Buffer, event: []const u8, extra: anytype) void {
+    var buf: [tp.max_message_size]u8 = undefined;
+    const m = tp.message.fmtbuf(&buf, .{ "buffer", event, buffer.id, buffer.get_file_path() } ++ extra) catch |e| {
+        log.err("buffer event {s} dropped: {t}", .{ event, e });
+        return;
+    };
+    if (self.notifying) {
+        const message = self.allocator.dupe(u8, m.buf) catch |e| {
+            log.err("buffer event {s} dropped: {t}", .{ event, e });
+            return;
+        };
+        self.pending_events.append(self.allocator, .{ .buffer = buffer, .message = message }) catch |e| {
+            self.allocator.free(message);
+            log.err("buffer event {s} dropped: {t}", .{ event, e });
+        };
+        return;
+    }
+    self.notifying = true;
+    defer self.notifying = false;
+    self.deliver(buffer, m);
     var i: usize = 0;
-    while (i < list.items.len) {
-        if (list.items[i].send(.{ "buffer", event, buffer.id, buffer.get_file_path() } ++ extra))
-            i += 1
-        else
-            _ = list.swapRemove(i);
+    while (i < self.pending_events.items.len) : (i += 1) {
+        const pending = self.pending_events.items[i];
+        defer self.allocator.free(pending.message);
+        self.deliver(pending.buffer, .{ .buf = pending.message });
+    }
+    self.pending_events.clearRetainingCapacity();
+}
+
+fn deliver(self: *Self, buffer: *Buffer, m: tp.message) void {
+    const live = self.listeners.getPtr(buffer) orelse return;
+    var stack_buf: [16]Listener = undefined;
+    const heap_buf: ?[]Listener = if (live.items.len > stack_buf.len)
+        self.allocator.dupe(Listener, live.items) catch |e| {
+            log.err("buffer event dropped: {t}", .{e});
+            return;
+        }
+    else
+        null;
+    defer if (heap_buf) |listeners| self.allocator.free(listeners);
+    const listeners = heap_buf orelse blk: {
+        @memcpy(stack_buf[0..live.items.len], live.items);
+        break :blk stack_buf[0..live.items.len];
+    };
+    for (listeners) |listener| {
+        if (!self.is_listener(buffer, listener)) continue;
+        if (!listener.send(m)) self.remove_listener(buffer, listener);
     }
 }
 

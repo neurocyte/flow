@@ -263,7 +263,9 @@ pub fn receive(self: *Self, from_: tp.pid_ref, m: tp.message) error{Exit}!bool {
     var line: ?i64 = null;
     var column: ?i64 = null;
     var offset: ?i64 = null;
-    var listener: BufferManager.Listener = undefined;
+    var listener_track: BufferManager.Track = undefined;
+    var listener_piid: tp.piid = undefined;
+    var listener_id: u64 = undefined;
     var stream: FileList.Stream = undefined;
 
     if (try m.match(.{ "FLS", tp.extract(&stream), "done" })) {
@@ -300,8 +302,9 @@ pub fn receive(self: *Self, from_: tp.pid_ref, m: tp.message) error{Exit}!bool {
         defer self.navigation_done();
         cmds.navigate_complete(self, null, path, goto_args, line, column, offset, null, .deferred, root.get_now()) catch |e| return tp.exit_error(e, @errorReturnTrace());
         return true;
-    } else if (try m.match(.{ "navigate_complete", tp.extract(&path), tp.extract(&goto_args), tp.extract(&line), tp.extract(&column), tp.extract(&offset), tp.extract(&listener.track), tp.extract(&listener.piid), tp.extract(&listener.id) })) {
+    } else if (try m.match(.{ "navigate_complete", tp.extract(&path), tp.extract(&goto_args), tp.extract(&line), tp.extract(&column), tp.extract(&offset), tp.extract(&listener_track), tp.extract(&listener_piid), tp.extract(&listener_id) })) {
         defer self.navigation_done();
+        const listener: BufferManager.Listener = .{ .id = listener_id, .track = listener_track, .target = .{ .process = listener_piid } };
         cmds.navigate_complete(self, null, path, goto_args, line, column, offset, listener, .deferred, root.get_now()) catch |e| {
             _ = listener.send(.{ "error", cbor.Raw{ .bytes = tp.exit_message(e, null).buf } });
             return tp.exit_error(e, @errorReturnTrace());
@@ -311,8 +314,9 @@ pub fn receive(self: *Self, from_: tp.pid_ref, m: tp.message) error{Exit}!bool {
         defer self.navigation_done();
         self.unblock_navigate_render();
         return true;
-    } else if (try m.match(.{ "navigate_failed", tp.extract(&path), tp.extract(&listener.track), tp.extract(&listener.piid), tp.extract(&listener.id) })) {
+    } else if (try m.match(.{ "navigate_failed", tp.extract(&path), tp.extract(&listener_track), tp.extract(&listener_piid), tp.extract(&listener_id) })) {
         defer self.navigation_done();
+        const listener: BufferManager.Listener = .{ .id = listener_id, .track = listener_track, .target = .{ .process = listener_piid } };
         self.unblock_navigate_render();
         var reason_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
         const reason = std.fmt.bufPrint(&reason_buf, "open {s} failed", .{path}) catch "open failed";
@@ -1063,7 +1067,7 @@ const cmds = struct {
         }
 
         const listener: ?BufferManager.Listener = if (ctx.reply) |reply|
-            .{ .piid = reply.piid, .id = reply.id, .track = track }
+            .{ .id = reply.id, .track = track, .target = .{ .process = reply.piid } }
         else
             null;
 
@@ -1108,7 +1112,7 @@ const cmds = struct {
                     var column_: ?i64 = null;
                     _ = try cbor.match(rsp.buf, .{ tp.extract(&line_), tp.extract(&column_) });
                     if (ctx_.listener) |l|
-                        try ctx_.from.send(.{ "navigate_complete", ctx_.path, ctx_.goto_args, line_, column_, null, l.track, l.piid, l.id })
+                        try ctx_.from.send(.{ "navigate_complete", ctx_.path, ctx_.goto_args, line_, column_, null, l.track, l.target.process, l.id })
                     else
                         try ctx_.from.send(.{ "navigate_complete", ctx_.path, ctx_.goto_args, line_, column_, null });
                 }
@@ -1154,8 +1158,8 @@ const cmds = struct {
                 var then_buf: [tp.max_message_size]u8 = undefined;
                 var on_error_buf: [tp.max_message_size]u8 = undefined;
                 const then: cbor.Raw, const on_error: cbor.Raw = if (listener) |l| .{
-                    .{ .bytes = cbor.fmt(&then_buf, .{ "navigate_complete", f, goto_args, line, column, offset, l.track, l.piid, l.id }) },
-                    .{ .bytes = cbor.fmt(&on_error_buf, .{ "navigate_failed", f, l.track, l.piid, l.id }) },
+                    .{ .bytes = cbor.fmt(&then_buf, .{ "navigate_complete", f, goto_args, line, column, offset, l.track, l.target.process, l.id }) },
+                    .{ .bytes = cbor.fmt(&on_error_buf, .{ "navigate_failed", f, l.track, l.target.process, l.id }) },
                 } else .{
                     .{ .bytes = cbor.fmt(&then_buf, .{ "navigate_complete", f, goto_args, line, column, offset }) },
                     .{ .bytes = cbor.fmt(&on_error_buf, .{"navigate_failed"}) },
@@ -1707,7 +1711,7 @@ const cmds = struct {
             self.location_update_from_editor();
         }
         if (ctx.reply) |reply| {
-            try self.buffer_manager.add_listener(buffer, .{ .piid = reply.piid, .id = reply.id, .track = .full });
+            try self.buffer_manager.add_listener(buffer, .{ .id = reply.id, .track = .full, .target = .{ .process = reply.piid } });
             try reply.send(.{ "buffer", buffer.to_ref() }).check();
         }
         if (kind == .new_file and language == null and visibility == .shown)
@@ -3972,7 +3976,7 @@ const cmds = struct {
         if (!try ctx.args.match(.{ tp.extract_cbor(&argv), tp.extract(&on_exit), tp.extract(&title), tp.extract(&track) }))
             return error.InvalidOpenTerminalArgvArgument;
         const listener: ?BufferManager.Listener = if (ctx.reply) |reply|
-            if (track != .none) .{ .piid = reply.piid, .id = reply.id, .track = track } else null
+            if (track != .none) .{ .id = reply.id, .track = track, .target = .{ .process = reply.piid } } else null
         else
             null;
         const tv = if (try join_argv(self.allocator, argv)) |command_line| blk: {

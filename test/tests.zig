@@ -1,5 +1,6 @@
 const std = @import("std");
 pub const buffer = @import("tests_buffer.zig");
+pub const buffer_manager = @import("tests_buffer_manager.zig");
 pub const color = @import("tests_color.zig");
 pub const file_link = @import("tests_file_link.zig");
 pub const helix = @import("tests_helix.zig");
