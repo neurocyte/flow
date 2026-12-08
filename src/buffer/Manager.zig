@@ -413,7 +413,6 @@ fn add_load(self: *Self, file_path: []const u8, reload_of: @FieldType(PendingLoa
 pub const EditSetApplier = struct {
     ctx: *anyopaque,
     apply: *const fn (ctx: *anyopaque, buffer: *Buffer, edit_set: []const u8, now: std.Io.Timestamp) anyerror!void,
-    reloaded: *const fn (ctx: *anyopaque, buffer: *Buffer) void,
 };
 
 fn start_stream(self: *Self, file_store: *const FileStore, pending: *PendingLoad) FileStore.Error!FileStore.ReadStream {
@@ -542,7 +541,6 @@ fn apply_reload_edit_set(self: *Self, pending: *PendingLoad, edit_set: []const u
         };
         buffer.redetect_indent_size();
     }
-    applier.reloaded(applier.ctx, buffer);
     buffer.reloaded(eol_mode, result_hash(edit_set), now);
     buffer.update_last_used_time(now);
     self.notify(buffer, "reloaded", .{});

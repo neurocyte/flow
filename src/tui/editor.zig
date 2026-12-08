@@ -1063,6 +1063,7 @@ pub const Editor = struct {
         if (self.buffer) |_| try self.close();
         self.focused_lines = null;
         self.buffer = new_buf;
+        try self.buffer_manager.add_listener(new_buf, self.buffer_listener());
         const file_type = file_type_ orelse new_buf.file_type_name;
         const buffer_meta = if (self.buffer) |buffer| buffer.get_meta() else null;
 
@@ -1247,7 +1248,7 @@ pub const Editor = struct {
             self.value_sources.indent_size == .config;
     }
 
-    pub fn buffer_reloaded(self: *Self) void {
+    fn buffer_reloaded(self: *Self) void {
         if (!self.indent_is_detected()) return;
         const b = self.buffer orelse return;
         self.detect_indent_mode(b.store_to_string_cached(b.root, b.file_eol_mode));
@@ -1292,9 +1293,37 @@ pub const Editor = struct {
     }
     pub const set_editor_tab_width_meta: Meta = .{ .arguments = &.{.integer} };
 
-    fn retire_buffer(self: *const Self, buffer: *Buffer, meta: ?[]const u8) void {
+    fn retire_buffer(self: *Self, buffer: *Buffer, meta: ?[]const u8) void {
+        self.buffer_manager.remove_listener(buffer, self.buffer_listener());
         self.buffer_manager.retire(buffer, meta);
         auto_save_buffer(buffer, .on_focus_change);
+    }
+
+    fn buffer_listener(self: *Self) Buffer.Manager.Listener {
+        return .{ .id = @intFromPtr(self), .track = .full, .target = .{ .event_handler = EventHandler.bind(self, receive_buffer_event) } };
+    }
+
+    fn receive_buffer_event(self: *Self, _: tp.pid_ref, m: tp.message) tp.result {
+        const buffer = self.buffer orelse return;
+        var buffer_id: Buffer.Id = undefined;
+        var path: []const u8 = undefined;
+        if (try m.match(.{ "buffer", "deleted", tp.extract(&buffer_id), tp.more })) {
+            if (buffer_id == buffer.id) self.buffer_deleted(buffer);
+        } else if (try m.match(.{ "buffer", "renamed", tp.extract(&buffer_id), tp.extract(&path), tp.more })) {
+            if (buffer_id == buffer.id) self.buffer_renamed(path) catch |e| return tp.exit_error(e, @errorReturnTrace());
+        } else if (try m.match(.{ "buffer", "reloaded", tp.extract(&buffer_id), tp.more })) {
+            if (buffer_id == buffer.id) self.buffer_reloaded();
+        }
+    }
+
+    fn buffer_deleted(self: *Self, buffer: *Buffer) void {
+        self.buffer_manager.remove_listener(buffer, self.buffer_listener());
+        self.cancel_all_selections();
+        self.buffer = null;
+        self.syntax_job = null;
+        self.plane.erase();
+        self.plane.home();
+        _ = self.handlers.msg(.{ "E", "close" }) catch {};
     }
 
     fn close(self: *Self) !void {
@@ -9802,7 +9831,7 @@ pub const Editor = struct {
     }
     pub const set_file_type_meta: Meta = .{ .arguments = &.{.string} };
 
-    pub fn buffer_renamed(self: *Self, file_path: []const u8) !void {
+    fn buffer_renamed(self: *Self, file_path: []const u8) !void {
         try self.set_file_path(file_path);
         try self.send_focus_events();
     }

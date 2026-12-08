@@ -1587,7 +1587,6 @@ const cmds = struct {
         buffer_lsp.close(buffer);
         buffer.ephemeral = .generated;
         try self.buffer_manager.rename_buffer(buffer, "*crash log*");
-        if (self.get_editor_for_buffer(buffer)) |editor| try editor.buffer_renamed(buffer.get_file_path());
         _ = self.widgets_widget.msg(.{"splits_updated"}) catch {};
         tui.need_render(@src());
     }
@@ -5395,12 +5394,7 @@ fn set_edit_set_applier(self: *Self) void {
             const self_: *Self = @ptrCast(@alignCast(ctx));
             return self_.apply_text_edits_to_buffer(buffer, edit_set, now);
         }
-    }.apply, .reloaded = struct {
-        fn reloaded(ctx: *anyopaque, buffer: *Buffer) void {
-            const self_: *Self = @ptrCast(@alignCast(ctx));
-            if (self_.get_editor_for_buffer(buffer)) |editor| editor.buffer_reloaded();
-        }
-    }.reloaded };
+    }.apply };
 }
 
 fn set_save_all_hook(self: *Self) void {
@@ -5537,7 +5531,6 @@ fn apply_file_operation(self: *Self, op: FileOperation, step: WorkspaceEditStep,
                 buffer_lsp.close(buffer);
                 self.buffer_manager.rename_buffer(buffer, new_path) catch |e|
                     return self.file_operation_failed(op.to_path, @errorName(e), reply);
-                if (self.get_editor_for_buffer(buffer)) |editor| try editor.buffer_renamed(buffer.get_file_path());
                 if (was_open) buffer_lsp.open(buffer);
             }
             _ = self.widgets_widget.msg(.{"splits_updated"}) catch {};
