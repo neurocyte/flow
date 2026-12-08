@@ -67,14 +67,12 @@ pub fn deinit(self: *LineStore) void {
     self.ring.deinit();
 }
 
-pub fn clearRetainingCapacity(self: *LineStore) void {
-    self.blocks.clearRetainingCapacity();
-    self.head = 0;
-    self.tail = 0;
-    self.first_line = 0;
+pub fn drop_all(self: *LineStore) void {
+    self.dropped_rows += self.total_rows() catch 0;
+    self.first_line += self.lines;
     self.lines = 0;
-    self.dropped_rows = 0;
-    self.scratch.clearRetainingCapacity();
+    self.tail = self.head;
+    self.blocks.clearRetainingCapacity();
 }
 
 pub fn rows_for(display_width: u32, cols: u16) u32 {
