@@ -1769,6 +1769,12 @@ pub const FlowEnv = enum {
             },
         };
     }
+    fn preserved_on_restart(value: @This()) bool {
+        return switch (value) {
+            .CONFIG_DIR, .CACHE_DIR, .STATE_DIR, .KEYS_DIR, .THEMES_DIR => true,
+            .SOCKET, .TERMINAL => false,
+        };
+    }
 };
 
 var export_long_form_names: bool = false;
@@ -2024,19 +2030,19 @@ const preserved_gui_environment = [_][]const u8{
     "XDG_DATA_HOME",
     "XDG_STATE_HOME",
     "XDG_CACHE_HOME",
-    application_domain_prefix ++ "_STATE_DIR",
-    application_domain_prefix ++ "_CACHE_DIR",
-    application_domain_prefix ++ "_CONFIG_DIR",
-    application_domain_prefix ++ "_KEYS_DIR",
-    application_domain_prefix ++ "_THEMES_DIR",
-    application_variable_prefix ++ "_STATE_DIR",
-    application_variable_prefix ++ "_CACHE_DIR",
-    application_variable_prefix ++ "_CONFIG_DIR",
-    application_variable_prefix ++ "_KEYS_DIR",
-    application_variable_prefix ++ "_THEMES_DIR",
+} ++ preserved_flow_environment ++ [_][]const u8{
     "WAYLAND_DISPLAY",
     "XDG_RUNTIME_DIR",
     "DISPLAY",
+};
+
+const preserved_flow_environment = blk: {
+    var names: []const []const u8 = &.{};
+    for (std.enums.values(FlowEnv)) |value| if (value.preserved_on_restart()) {
+        const name = value.names();
+        names = names ++ &[_][]const u8{ name.long, name.short };
+    };
+    break :blk names[0..names.len].*;
 };
 
 fn append_environment_value(argv: *std.ArrayList(?[*:0]const u8), name: []const u8) void {
