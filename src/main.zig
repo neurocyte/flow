@@ -1761,7 +1761,7 @@ pub const FlowEnv = enum {
     THEMES_DIR,
     SOCKET,
     TERMINAL,
-    fn names(value: @This()) struct { long: []const u8, short: []const u8 } {
+    pub fn names(value: @This()) struct { long: []const u8, short: []const u8 } {
         return switch (value) {
             inline else => |tag| .{
                 .long = application_domain_prefix ++ "_" ++ @tagName(tag),

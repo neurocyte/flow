@@ -230,22 +230,28 @@ fn write_dir(writer: *std.Io.Writer, name: []const u8, dir_fn: fn (effective_var
 
 fn write_environment(writer: *std.Io.Writer) std.Io.Writer.Error!void {
     const environ = root.get_init().environ_map;
-    var effective_value: ?[]const u8 = null;
-    var effective_var: ?[]const u8 = null;
     var buffer: [std.posix.PATH_MAX]u8 = undefined;
-    const rc_socket = tp.env.get().str("rc-socket");
     try writer.writeAll("\nenvironment:\n\n");
-    try writer.print("FLOW_SOCKET: {s}\n", .{if (rc_socket.len > 0) rc_socket else "(not set)"});
-    effective_value = root.get_config_dir(&effective_var) catch null;
-    try write_effective(writer, "FLOW_CONFIG_DIR", effective_value, effective_var);
-    effective_value = root.get_state_dir(&effective_var) catch null;
-    try write_effective(writer, "FLOW_STATE_DIR", effective_value, effective_var);
-    effective_value = root.get_cache_dir(&effective_var) catch null;
-    try write_effective(writer, "FLOW_CACHE_DIR", effective_value, effective_var);
-    effective_value = root.get_keybind_namespaces_directory(&buffer, &effective_var) catch null;
-    try write_effective(writer, "FLOW_KEYS_DIR", effective_value, effective_var);
-    effective_value = root.get_theme_directory(&buffer, &effective_var) catch null;
-    try write_effective(writer, "FLOW_THEMES_DIR", effective_value, effective_var);
+    for (std.enums.values(root.FlowEnv)) |value| {
+        var effective_var: ?[]const u8 = null;
+        const effective_value = switch (value) {
+            .CONFIG_DIR => root.get_config_dir(&effective_var) catch null,
+            .CACHE_DIR => root.get_cache_dir(&effective_var) catch null,
+            .STATE_DIR => root.get_state_dir(&effective_var) catch null,
+            .KEYS_DIR => root.get_keybind_namespaces_directory(&buffer, &effective_var) catch null,
+            .THEMES_DIR => root.get_theme_directory(&buffer, &effective_var) catch null,
+            .SOCKET => {
+                const rc_socket = tp.env.get().str("rc-socket");
+                try writer.print("{s}: {s}\n", .{ root.get_flow_env_export_name(.SOCKET), if (rc_socket.len > 0) rc_socket else "(not set)" });
+                continue;
+            },
+            .TERMINAL => root.get_flow_env(.TERMINAL, &effective_var) orelse {
+                try writer.print("{s}: (not set)\n", .{value.names().short});
+                continue;
+            },
+        };
+        try write_effective(writer, value.names().short, effective_value, effective_var);
+    }
     for (variables) |variable| {
         const name, const platform = variable;
         switch (platform) {
