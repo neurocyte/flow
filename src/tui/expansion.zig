@@ -72,11 +72,12 @@ pub fn expand_vars(allocator: Allocator, arg: []const u8, vars: []const Var) Err
 }
 
 fn get_child_env_var(name: []const u8) ?[]const u8 {
-    if (std.mem.eql(u8, name, "FLOW_SOCKET")) {
+    const flow_env = root.parse_flow_env_name(name) orelse return root.get_init().environ_map.get(name);
+    if (flow_env == .SOCKET) {
         const rc_socket = tp.env.get().str("rc-socket");
         if (rc_socket.len > 0) return rc_socket;
     }
-    return root.get_init().environ_map.get(name);
+    return root.get_flow_env(flow_env, null);
 }
 
 fn find_var(vars: []const Var, name: []const u8) ?[]const u8 {

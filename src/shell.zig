@@ -64,8 +64,8 @@ pub fn child_env(allocator: std.mem.Allocator) error{OutOfMemory}!?std.process.E
     if (rc_socket.len == 0) return null;
     var env = try root.get_init().environ_map.clone(allocator);
     errdefer env.deinit();
-    try env.put("FLOW_SOCKET", rc_socket);
-    _ = env.swapRemove("FLOW_TERMINAL");
+    try env.put(root.get_flow_env_export_name(.SOCKET), rc_socket);
+    _ = env.swapRemove(root.get_flow_env_export_name(.TERMINAL));
     return env;
 }
 
