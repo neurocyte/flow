@@ -58,6 +58,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     _ = attach_parent_console();
 
     if (builtin.os.tag == .macos) macos_desktop_launch();
+    init_export_long_form_names();
 
     if (builtin.os.tag == .linux) {
         // drain stdin so we don't pickup junk from previous application/shell
@@ -1770,6 +1771,18 @@ pub const FlowEnv = enum {
     }
 };
 
+var export_long_form_names: bool = false;
+
+fn init_export_long_form_names() void {
+    const environ = get_init().environ_map;
+    inline for (comptime std.enums.values(FlowEnv)) |value| {
+        if (environ.get(value.names().long)) |_| {
+            export_long_form_names = true;
+            return;
+        }
+    }
+}
+
 pub fn get_flow_env(value: FlowEnv, effective_var: ?*?[]const u8) ?[]const u8 {
     const environ = get_init().environ_map;
     const name = value.names();
@@ -1784,7 +1797,7 @@ pub fn get_flow_env(value: FlowEnv, effective_var: ?*?[]const u8) ?[]const u8 {
 
 pub fn get_flow_env_export_name(value: FlowEnv) []const u8 {
     const name = value.names();
-    return if (get_init().environ_map.get(name.long)) |_| name.long else name.short;
+    return if (export_long_form_names) name.long else name.short;
 }
 
 pub fn parse_flow_env_name(name: []const u8) ?FlowEnv {
