@@ -2264,6 +2264,8 @@ const cmds = struct {
         if (!try ctx.args.match(.{tp.extract(&name)})) return error.InvalidOpenTerminalProfileArgument;
         const file_name = Vt.Profile.file_path_for_name(self.allocator, name) catch |e| return tp.exit_error(e, @errorReturnTrace());
         defer self.allocator.free(file_name);
+        self.leave_maximized_panel();
+        tui.clear_keyboard_focus();
 
         if (root.is_file(file_name)) {
             try tp.self_pid().send(.{ "cmd", "navigate", .{ .file = file_name } });
