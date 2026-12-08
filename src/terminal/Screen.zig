@@ -1554,16 +1554,17 @@ pub fn eraseAll(self: *Screen) void {
 /// Clear scrollback while leaving the visible viewport intact.
 pub fn clearHistory(self: *Screen, allocator: std.mem.Allocator) void {
     const history = self.visible_top;
+    if (self.cold) |cold| {
+        cold.drop_all();
+        cold.dropped_rows += history - self.cold_overlap;
+    } else self.dropped += history;
+
     self.freeRows(allocator, 0, history);
     self.ring.advance(history);
     self.buf = self.ring.window();
-
     self.shiftMarksUp(0, std.math.maxInt(u32), @intCast(history));
-    if (self.cold) |cold| cold.clearRetainingCapacity();
-
     self.visible_top = 0;
     self.cold_overlap = 0;
-    self.dropped = 0;
 }
 
 pub fn deleteCharacters(self: *Screen, n: usize) !void {
@@ -1680,6 +1681,9 @@ test "clearHistory drops scrollback but keeps viewport content and marks" {
     try screen.addPromptMark(alloc, .prompt_start, null, .none);
     try testing.expectEqual(@as(usize, 2), screen.prompt_marks.items.len);
     try testing.expectEqual(@as(u32, 3), screen.prompt_marks.items[1].row);
+    screen.cursor.col = 0;
+    try screen.print("P", 1, false, false);
+    const row_number = screen.selectionRow(1);
 
     screen.clearHistory(alloc);
 
@@ -1687,8 +1691,32 @@ test "clearHistory drops scrollback but keeps viewport content and marks" {
     try testing.expectEqual(@as(usize, 0), screen.visible_top);
     try testing.expectEqual(@as(usize, 0), screen.coldRows());
     try expectRow(&screen, 0, "   ");
+    try expectRow(&screen, 1, "P  ");
+    try testing.expectEqual(row_number, screen.selectionRow(1));
     try testing.expectEqual(@as(usize, 1), screen.prompt_marks.items.len);
     try testing.expectEqual(@as(u32, 1), screen.prompt_marks.items[0].row);
+
+    try screen.index();
+    try screen.index();
+    try testing.expectEqual(@as(usize, 2), screen.historySize());
+    try testing.expectEqual(row_number, screen.selectionRow(1) - 2);
+}
+
+test "clearHistory without a cold store keeps row numbers" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var screen = try Screen.initScrollback(alloc, 4, 2, 2);
+    defer screen.deinit(alloc);
+
+    for (0..6) |_| try screen.index();
+    try screen.print("P", 1, false, false);
+    const row_number = screen.selectionRow(1);
+
+    screen.clearHistory(alloc);
+
+    try testing.expectEqual(@as(usize, 0), screen.historySize());
+    try expectRow(&screen, 1, "P  ");
+    try testing.expectEqual(row_number, screen.selectionRow(1));
 }
 
 test "print: a wrap on the bottom row scrolls instead of overwriting it" {
