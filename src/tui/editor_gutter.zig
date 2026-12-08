@@ -90,7 +90,7 @@ fn diff_symbols_clear(self: *Self) void {
 pub fn handle_event(self: *Self, _: tp.pid_ref, m: tp.message) tp.result {
     if (try m.match(.{ "E", "open", tp.string, true, tp.more }))
         return self.diff_update(false) catch |e| return tp.exit_error(e, @errorReturnTrace());
-    if (try m.match(.{ "E", "update" }))
+    if (try m.match(.{ "E", "update" }) or try m.match(.{ "E", "save", tp.more }))
         return self.diff_update(self.lines == 0) catch |e| return tp.exit_error(e, @errorReturnTrace());
     if (try m.match(.{ "E", "view", tp.extract(&self.lines), tp.any, tp.extract(&self.view_top) }))
         return self.update_width();
