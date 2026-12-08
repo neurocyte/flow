@@ -236,3 +236,59 @@ test "buffer manager: listener send does not wrap scalar values" {
         }
     }.body);
 }
+
+test "buffer manager: deleted buffer stays valid until reap" {
+    try run_in_actor(struct {
+        fn body() !void {
+            var f: Fixture = undefined;
+            try f.init();
+            defer f.deinit();
+            var log: Log = .{};
+            var r1: Recorder = .{ .id = 1, .log = &log, .manager = &f.manager, .buffers = &f.buffers };
+            try f.manager.add_listener(f.buffers[0], r1.listener());
+
+            f.manager.delete_buffer(f.buffers[0]);
+
+            try expectLog(&.{
+                .{ .listener = 1, .event = "deleted", .buffer = f.id(0) },
+            }, &log);
+            try std.testing.expect(f.manager.get_buffer_for_file("*test0*") == null);
+            try std.testing.expectEqualStrings("*test0*", f.buffers[0].get_file_path());
+
+            f.manager.delete_buffer(f.buffers[0]);
+            try std.testing.expectEqual(1, log.len);
+
+            f.manager.reap();
+            f.manager.discard_buffer(f.buffers[1]);
+            try std.testing.expectEqual(1, log.len);
+        }
+    }.body);
+}
+
+test "buffer manager: delete during dispatch delivers deleted after the current event" {
+    try run_in_actor(struct {
+        fn body() !void {
+            var f: Fixture = undefined;
+            try f.init();
+            defer f.deinit();
+            var log: Log = .{};
+            var r1: Recorder = .{ .id = 1, .log = &log, .manager = &f.manager, .buffers = &f.buffers, .on_event = struct {
+                fn handler(self: *Recorder, event: []const u8, buffer: *Buffer) void {
+                    if (std.mem.eql(u8, event, "discarded")) self.manager.delete_buffer(buffer);
+                }
+            }.handler };
+            var r2: Recorder = .{ .id = 2, .log = &log, .manager = &f.manager, .buffers = &f.buffers };
+            try f.manager.add_listener(f.buffers[0], r1.listener());
+            try f.manager.add_listener(f.buffers[0], r2.listener());
+
+            f.manager.discard_buffer(f.buffers[0]);
+
+            try expectLog(&.{
+                .{ .listener = 1, .event = "discarded", .buffer = f.id(0) },
+                .{ .listener = 2, .event = "discarded", .buffer = f.id(0) },
+                .{ .listener = 1, .event = "deleted", .buffer = f.id(0) },
+                .{ .listener = 2, .event = "deleted", .buffer = f.id(0) },
+            }, &log);
+        }
+    }.body);
+}

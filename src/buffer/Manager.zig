@@ -21,6 +21,8 @@ loads: std.AutoHashMapUnmanaged(usize, PendingLoad) = .empty,
 listeners: std.AutoHashMapUnmanaged(*Buffer, std.ArrayList(Listener)) = .empty,
 notifying: bool = false,
 pending_events: std.ArrayList(PendingEvent) = .empty,
+dead: std.ArrayList(*Buffer) = .empty,
+reap_pending: bool = false,
 shown: std.AutoHashMapUnmanaged(*Buffer, []const u8) = .empty,
 shown_hook: ?ShownHook = null,
 save_all_hook: ?SaveAllHook = null,
@@ -180,6 +182,8 @@ pub fn deinit(self: *Self) void {
         p.value_ptr.*.deinit();
     }
     self.buffers.deinit(self.allocator);
+    for (self.dead.items) |buffer| buffer.deinit();
+    self.dead.deinit(self.allocator);
     self.watched.deinit(self.allocator);
     self.shown.deinit(self.allocator);
     var listeners = self.listeners.valueIterator();
@@ -290,16 +294,39 @@ fn remove_listeners(self: *Self, buffer: *Buffer) void {
     kv.value.deinit(self.allocator);
 }
 
-pub fn delete_buffer(self: *Self, buffer_: *Buffer) void {
-    const buffer = self.buffer_from_ref(buffer_.to_ref()) orelse return; // check buffer is valid
-    self.notify(buffer, "deleted", .{});
-    self.remove_listeners(buffer);
-    self.unshow_buffer(buffer);
+pub fn delete_buffer(self: *Self, buffer: *Buffer) void {
+    self.dead.ensureUnusedCapacity(self.allocator, 1) catch |e| {
+        log.err("delete {s} failed: {t}", .{ buffer.get_file_path(), e });
+        return;
+    };
+    const key = self.buffer_key(buffer) orelse return;
+    _ = self.buffers.remove(key);
+    self.allocator.free(key);
     self.unwatch_buffer(buffer);
-    if (self.buffers.fetchRemove(buffer.get_file_path())) |kv| {
-        self.allocator.free(kv.key);
-        kv.value.deinit();
-    } else buffer.deinit();
+    self.unshow_buffer(buffer);
+    self.notify(buffer, "deleted", .{});
+    self.dead.appendAssumeCapacity(buffer);
+    if (self.reap_pending) return;
+    tp.self_pid().send(.{ "buffer_manager", "reap" }) catch |e| {
+        log.err("buffer reap request failed: {t}", .{e});
+        return;
+    };
+    self.reap_pending = true;
+}
+
+fn buffer_key(self: *const Self, buffer: *Buffer) ?[]const u8 {
+    var i = self.buffers.iterator();
+    while (i.next()) |p| if (p.value_ptr.* == buffer) return p.key_ptr.*;
+    return null;
+}
+
+pub fn reap(self: *Self) void {
+    self.reap_pending = false;
+    for (self.dead.items) |buffer| {
+        self.remove_listeners(buffer);
+        buffer.deinit();
+    }
+    self.dead.clearRetainingCapacity();
 }
 
 pub fn open_file(self: *Self, file_path: []const u8, now: std.Io.Timestamp) error{BufferNotLoaded}!*Buffer {
