@@ -109,52 +109,40 @@ const cmds_ = struct {
     }
     pub const move_begin_or_add_integer_argument_zero_meta: Meta = .{ .description = "Move cursor to beginning of line (vim)" };
 
-    pub fn enter_mode_at_next_char(self: *void, ctx: Ctx) Result {
-        _ = self; // autofix
-        _ = ctx; // autofix
+    pub fn enter_mode_at_next_char(_: *void, _: Ctx) Result {
         //TODO
         return undefined;
     }
 
     pub const enter_mode_at_next_char_meta: Meta = .{ .description = "Move forward one char and change mode" };
 
-    pub fn enter_mode_on_newline_down(self: *void, ctx: Ctx) Result {
-        _ = self; // autofix
-        _ = ctx; // autofix
+    pub fn enter_mode_on_newline_down(_: *void, _: Ctx) Result {
         //TODO
         return undefined;
     }
 
     pub const enter_mode_on_newline_down_meta: Meta = .{ .description = "Insert a newline and change mode" };
 
-    pub fn enter_mode_on_newline_up(self: *void, ctx: Ctx) Result {
-        _ = self; // autofix
-        _ = ctx; // autofix
+    pub fn enter_mode_on_newline_up(_: *void, _: Ctx) Result {
         //TODO
         return undefined;
     }
     pub const enter_mode_on_newline_up_meta: Meta = .{ .description = "Insert a newline above the current line and change mode" };
 
-    pub fn enter_mode_at_line_begin(self: *void, ctx: Ctx) Result {
-        _ = self; // autofix
-        _ = ctx; // autofix
+    pub fn enter_mode_at_line_begin(_: *void, _: Ctx) Result {
         //TODO
         return undefined;
     }
 
     pub const enter_mode_at_line_begin_meta: Meta = .{ .description = "Go to line begin and change mode" };
 
-    pub fn enter_mode_at_line_end(self: *void, ctx: Ctx) Result {
-        _ = self; // autofix
-        _ = ctx; // autofix
+    pub fn enter_mode_at_line_end(_: *void, _: Ctx) Result {
         //TODO
         return undefined;
     }
     pub const enter_mode_at_line_end_meta: Meta = .{ .description = "Go to line end and change mode" };
 
-    pub fn copy_line(self: *void, ctx: Ctx) Result {
-        _ = self; // autofix
-        _ = ctx; // autofix
+    pub fn copy_line(_: *void, _: Ctx) Result {
         //TODO
         return undefined;
     }
