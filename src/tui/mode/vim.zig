@@ -265,13 +265,51 @@ const cmds_ = struct {
         const ed = mv.get_active_editor() orelse return;
         try ed.cancel(ctx);
         const root = ed.buf_root() catch return;
-        const cursor = &ed.get_primary().cursor;
-        var line_end = cursor.*;
-        line_end.move_end(root, ed.metrics);
-        if (cursor.col > 0 and cursor.col == line_end.col) cursor.move_left(root, ed.metrics) catch {};
+        move_cursor_off_eol(root, &ed.get_primary().cursor, ed.metrics);
         ed.clamp(ctx.now);
     }
     pub const visual_cancel_meta: Meta = .{ .description = "Cancel the selection (vim visual)" };
+
+    pub fn visual_copy(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const root = ed.buf_root() catch return;
+        try copy_selections(ed);
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| if (cursel.selection != null) {
+            const range = visual_range_of(root, cursel, ed.metrics);
+            collapse_to(cursel, if (range.anchor.right_of(range.head)) range.head else range.anchor);
+        };
+        ed.clamp(ctx.now);
+    }
+    pub const visual_copy_meta: Meta = .{ .description = "Copy selection and move to its start (vim visual)" };
+
+    pub fn visual_copy_lines(_: *void, ctx: Ctx) Result {
+        try copy_lines_and_collapse(ctx, .visual);
+    }
+    pub const visual_copy_lines_meta: Meta = .{ .description = "Copy selected lines and move to their start (vim visual)" };
+
+    pub fn visual_line_copy(_: *void, ctx: Ctx) Result {
+        try copy_lines_and_collapse(ctx, .visual_line);
+    }
+    pub const visual_line_copy_meta: Meta = .{ .description = "Copy selected lines and move to their start (vim visual line)" };
+
+    pub fn visual_block_copy(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const root = ed.buf_root() catch return;
+        try copy_selections(ed);
+        var top_left: ?Cursor = null;
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            const range = visual_range_of(root, cursel, ed.metrics);
+            const row = @min(range.anchor.row, range.head.row);
+            const col = @min(range.anchor.col, range.head.col);
+            top_left = if (top_left) |tl| .{ .row = @min(tl.row, row), .col = @min(tl.col, col) } else .{ .row = row, .col = col };
+            cursel.selection = null;
+        };
+        if (top_left) |tl| collapse_to(ed.get_primary(), tl);
+        ed.clamp(ctx.now);
+    }
+    pub const visual_block_copy_meta: Meta = .{ .description = "Copy selection and move to its top left corner (vim visual block)" };
 
     pub fn visual_left(_: *void, ctx: Ctx) Result {
         try visual_move(ctx, move_cursor_left_vim);
@@ -1353,6 +1391,49 @@ fn select_lines_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.M
     sel.begin.move_begin();
     sel.end.move_end(root, metrics);
     sel.end.move_right(root, metrics) catch {}; // may be impossible to get eol (e.g., we're at eof)
+}
+
+fn move_cursor_off_eol(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) void {
+    var line_end = cursor.*;
+    line_end.move_end(root, metrics);
+    if (cursor.col > 0 and cursor.col == line_end.col) cursor.move_left(root, metrics) catch {};
+}
+
+fn collapse_to(cursel: *CurSel, cursor: Cursor) void {
+    cursel.cursor = cursor;
+    cursel.cursor.target = cursor.col;
+    cursel.selection = null;
+}
+
+fn copy_lines_and_collapse(ctx: command.Context, mode: enum { visual, visual_line }) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = ed.buf_root() catch return;
+    const clipboard = tui.clipboard();
+    clipboard.start_group();
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const anchor_row, var head = switch (mode) {
+            .visual => blk: {
+                const range = visual_range_of(root, cursel, ed.metrics);
+                break :blk .{ range.anchor.row, range.head };
+            },
+            .visual_line => blk: {
+                const sel = cursel.selection orelse break :blk .{ cursel.cursor.row, cursel.cursor };
+                const row = if (cursel.cursor.row == sel.end.row) sel.begin.row else sel.end.row;
+                break :blk .{ row, cursel.cursor };
+            },
+        };
+        try select_lines_textobject(root, cursel, ed.metrics);
+        if (cursel.selection) |sel|
+            clipboard.add_chunk(try Editor.copy_selection(root, sel, clipboard.allocator, ed.metrics));
+        if (head.row < anchor_row)
+            move_cursor_off_eol(root, &head, ed.metrics)
+        else
+            head = .{ .row = anchor_row, .col = 0 };
+        collapse_to(cursel, head);
+    };
+    try tag_linewise();
+    ed.clamp(ctx.now);
 }
 
 fn select_lines_count(ed: *Editor, root: Buffer.Root, ctx: command.Context) error{Stop}!void {

@@ -345,8 +345,8 @@
 
             ["p", ["paste_internal_vim_replace"], ["enter_mode", "normal"]],
             ["P", ["paste_internal_vim_replace_keep"], ["enter_mode", "normal"]],
-            ["y", ["copy_internal_vim"], ["cancel"], ["enter_mode", "normal"]],
-            ["Y", ["copy_lines_internal_vim"], ["cancel"], ["enter_mode", "normal"]],
+            ["y", ["visual_copy"], ["cancel"], ["enter_mode", "normal"]],
+            ["Y", ["visual_copy_lines"], ["cancel"], ["enter_mode", "normal"]],
             ["x", ["cut_forward_internal"], ["enter_mode", "normal"]],
             ["d", ["cut_forward_internal"], ["enter_mode", "normal"]],
             ["s", ["enter_mode", "insert"], ["cut_forward_internal"]],
@@ -401,8 +401,8 @@
 
             ["p", ["paste_internal_vim_replace_lines"], ["enter_mode", "normal"]],
             ["P", ["paste_internal_vim_replace_lines_keep"], ["enter_mode", "normal"]],
-            ["y", ["copy_lines_internal_vim"], ["cancel"], ["enter_mode", "normal"]],
-            ["Y", ["copy_lines_internal_vim"], ["cancel"], ["enter_mode", "normal"]],
+            ["y", ["visual_line_copy"], ["cancel"], ["enter_mode", "normal"]],
+            ["Y", ["visual_line_copy"], ["cancel"], ["enter_mode", "normal"]],
             ["x", ["cut_lines_internal_vim"], ["enter_mode", "normal"]],
             ["d", ["cut_lines_internal_vim"], ["enter_mode", "normal"]],
             ["s", ["enter_mode", "insert"], ["change_lines_internal_vim"]],
@@ -435,7 +435,9 @@
             ["j", "add_cursor_down"],
             ["k", "add_cursor_up"],
             ["<Down>", "add_cursor_down"],
-            ["<Up>", "add_cursor_up"]
+            ["<Up>", "add_cursor_up"],
+
+            ["y", ["visual_block_copy"], ["cancel"], ["enter_mode", "normal"]]
         ]
     },
     "insert": {
