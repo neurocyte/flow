@@ -160,13 +160,27 @@ const cmds_ = struct {
     }
     pub const copy_line_meta: Meta = .{ .description = "Copies the current line" };
 
+    pub fn cut_internal_vim(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        try cut_selections(ed, ctx);
+    }
+    pub const cut_internal_vim_meta: Meta = .{ .description = "Cut selection or current line (internal)" };
+
+    pub fn copy_internal_vim(_: *void, _: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        try copy_selections(ed);
+    }
+    pub const copy_internal_vim_meta: Meta = .{ .description = "Copy selection to internal clipboard (vim)" };
+
     pub fn copy_lines_internal_vim(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try select_lines_count(ed, root, ctx);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
         try tag_linewise();
     }
     pub const copy_lines_internal_vim_meta: Meta = .{ .description = "Copy selected lines to internal clipboard (vim)", .arguments = &.{.integer} };
@@ -177,7 +191,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try select_lines_count(ed, root, ctx);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
         try tag_linewise();
     }
     pub const cut_lines_internal_vim_meta: Meta = .{ .description = "Cut selected lines to internal clipboard (vim)", .arguments = &.{.integer} };
@@ -393,7 +407,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_word_textobject, ed.metrics);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
     }
     pub const cut_inside_word_meta: Meta = .{ .description = "Cut inside word" };
 
@@ -403,7 +417,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_word_textobject, ed.metrics);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
     }
     pub const cut_around_word_meta: Meta = .{ .description = "Cut around word" };
 
@@ -413,7 +427,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_parentheses_textobject, ed.metrics);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
     }
     pub const cut_inside_parentheses_meta: Meta = .{ .description = "Cut inside ()" };
 
@@ -423,7 +437,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_parentheses_textobject, ed.metrics);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
     }
     pub const cut_around_parentheses_meta: Meta = .{ .description = "Cut around ()" };
 
@@ -433,7 +447,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_square_brackets_textobject, ed.metrics);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
     }
     pub const cut_inside_square_brackets_meta: Meta = .{ .description = "Cut inside []" };
 
@@ -443,7 +457,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_square_brackets_textobject, ed.metrics);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
     }
     pub const cut_around_square_brackets_meta: Meta = .{ .description = "Cut around []" };
 
@@ -453,7 +467,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_angle_brackets_textobject, ed.metrics);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
     }
     pub const cut_inside_angle_brackets_meta: Meta = .{ .description = "Cut inside <>" };
 
@@ -463,7 +477,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_angle_brackets_textobject, ed.metrics);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
     }
     pub const cut_around_angle_brackets_meta: Meta = .{ .description = "Cut around <>" };
 
@@ -473,7 +487,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_braces_textobject, ed.metrics);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
     }
     pub const cut_inside_braces_meta: Meta = .{ .description = "Cut inside {}" };
 
@@ -483,7 +497,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_braces_textobject, ed.metrics);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
     }
     pub const cut_around_braces_meta: Meta = .{ .description = "Cut around {}" };
 
@@ -493,7 +507,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_single_quotes_textobject, ed.metrics);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
     }
     pub const cut_inside_single_quotes_meta: Meta = .{ .description = "Cut inside ''" };
 
@@ -503,7 +517,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_single_quotes_textobject, ed.metrics);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
     }
     pub const cut_around_single_quotes_meta: Meta = .{ .description = "Cut around ''" };
 
@@ -513,7 +527,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_double_quotes_textobject, ed.metrics);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
     }
     pub const cut_inside_double_quotes_meta: Meta = .{ .description = "Cut inside \"\"" };
 
@@ -523,7 +537,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_double_quotes_textobject, ed.metrics);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
     }
     pub const cut_around_double_quotes_meta: Meta = .{ .description = "Cut around \"\"" };
 
@@ -533,7 +547,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_backticks_textobject, ed.metrics);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
     }
     pub const cut_inside_backticks_meta: Meta = .{ .description = "Cut inside ``" };
 
@@ -543,167 +557,167 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_backticks_textobject, ed.metrics);
-        try ed.cut_internal_vim(ctx);
+        try cut_selections(ed, ctx);
     }
     pub const cut_around_backticks_meta: Meta = .{ .description = "Cut around ``" };
 
-    pub fn copy_inside_word(_: *void, ctx: Ctx) Result {
+    pub fn copy_inside_word(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_word_textobject, ed.metrics);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
     }
     pub const copy_inside_word_meta: Meta = .{ .description = "Copy inside word" };
 
-    pub fn copy_around_word(_: *void, ctx: Ctx) Result {
+    pub fn copy_around_word(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_word_textobject, ed.metrics);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
     }
     pub const copy_around_word_meta: Meta = .{ .description = "Copy around word" };
 
-    pub fn copy_inside_parentheses(_: *void, ctx: Ctx) Result {
+    pub fn copy_inside_parentheses(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_parentheses_textobject, ed.metrics);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
     }
     pub const copy_inside_parentheses_meta: Meta = .{ .description = "Copy inside ()" };
 
-    pub fn copy_around_parentheses(_: *void, ctx: Ctx) Result {
+    pub fn copy_around_parentheses(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_parentheses_textobject, ed.metrics);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
     }
     pub const copy_around_parentheses_meta: Meta = .{ .description = "Copy around ()" };
 
-    pub fn copy_inside_square_brackets(_: *void, ctx: Ctx) Result {
+    pub fn copy_inside_square_brackets(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_square_brackets_textobject, ed.metrics);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
     }
     pub const copy_inside_square_brackets_meta: Meta = .{ .description = "Copy inside []" };
 
-    pub fn copy_around_square_brackets(_: *void, ctx: Ctx) Result {
+    pub fn copy_around_square_brackets(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_square_brackets_textobject, ed.metrics);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
     }
     pub const copy_around_square_brackets_meta: Meta = .{ .description = "Copy around []" };
 
-    pub fn copy_inside_angle_brackets(_: *void, ctx: Ctx) Result {
+    pub fn copy_inside_angle_brackets(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_angle_brackets_textobject, ed.metrics);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
     }
     pub const copy_inside_angle_brackets_meta: Meta = .{ .description = "Copy inside <>" };
 
-    pub fn copy_around_angle_brackets(_: *void, ctx: Ctx) Result {
+    pub fn copy_around_angle_brackets(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_angle_brackets_textobject, ed.metrics);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
     }
     pub const copy_around_angle_brackets_meta: Meta = .{ .description = "Copy around <>" };
 
-    pub fn copy_inside_braces(_: *void, ctx: Ctx) Result {
+    pub fn copy_inside_braces(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_braces_textobject, ed.metrics);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
     }
     pub const copy_inside_braces_meta: Meta = .{ .description = "Copy inside {}" };
 
-    pub fn copy_around_braces(_: *void, ctx: Ctx) Result {
+    pub fn copy_around_braces(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_braces_textobject, ed.metrics);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
     }
     pub const copy_around_braces_meta: Meta = .{ .description = "Copy around {}" };
 
-    pub fn copy_inside_single_quotes(_: *void, ctx: Ctx) Result {
+    pub fn copy_inside_single_quotes(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_single_quotes_textobject, ed.metrics);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
     }
     pub const copy_inside_single_quotes_meta: Meta = .{ .description = "Copy inside ''" };
 
-    pub fn copy_around_single_quotes(_: *void, ctx: Ctx) Result {
+    pub fn copy_around_single_quotes(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_single_quotes_textobject, ed.metrics);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
     }
     pub const copy_around_single_quotes_meta: Meta = .{ .description = "Copy around ''" };
 
-    pub fn copy_inside_double_quotes(_: *void, ctx: Ctx) Result {
+    pub fn copy_inside_double_quotes(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_double_quotes_textobject, ed.metrics);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
     }
     pub const copy_inside_double_quotes_meta: Meta = .{ .description = "Copy inside \"\"" };
 
-    pub fn copy_around_double_quotes(_: *void, ctx: Ctx) Result {
+    pub fn copy_around_double_quotes(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_double_quotes_textobject, ed.metrics);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
     }
     pub const copy_around_double_quotes_meta: Meta = .{ .description = "Copy around \"\"" };
 
-    pub fn copy_inside_backticks(_: *void, ctx: Ctx) Result {
+    pub fn copy_inside_backticks(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_backticks_textobject, ed.metrics);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
     }
     pub const copy_inside_backticks_meta: Meta = .{ .description = "Copy inside ``" };
 
-    pub fn copy_around_backticks(_: *void, ctx: Ctx) Result {
+    pub fn copy_around_backticks(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_backticks_textobject, ed.metrics);
-        try ed.copy_internal_vim(ctx);
+        try copy_selections(ed);
     }
     pub const copy_around_backticks_meta: Meta = .{ .description = "Copy around ``" };
 };
@@ -860,6 +874,30 @@ fn move_cursor_first_non_blank(root: Buffer.Root, cursor: *Cursor, metrics: Buff
 }
 
 const linewise = .{ "vim", "linewise" };
+
+fn cut_selections(ed: *Editor, ctx: command.Context) command.Result {
+    const primary = ed.get_primary();
+    const b = ed.buf_for_update() catch return;
+    var root = b.root;
+    const clipboard = tui.clipboard();
+    clipboard.start_group();
+    if (ed.cursels.items.len == 1 and primary.selection == null)
+        try ed.select_line_at_cursor(root, primary, .include_eol);
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const cut_text, root = try ed.cut_selection(root, cursel, clipboard.allocator);
+        clipboard.add_chunk(cut_text);
+    };
+    try ed.update_buf(root, ctx.now);
+    ed.clamp(ctx.now);
+}
+
+fn copy_selections(ed: *Editor) command.Result {
+    const root = ed.buf_root() catch return;
+    const clipboard = tui.clipboard();
+    clipboard.start_group();
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| if (cursel.selection) |sel|
+        clipboard.add_chunk(try Editor.copy_selection(root, sel, clipboard.allocator, ed.metrics));
+}
 
 fn tag_linewise() error{OutOfMemory}!void {
     const clipboard = tui.clipboard();

@@ -4726,23 +4726,6 @@ pub const Editor = struct {
         return if (all_stop) error.Stop else root;
     }
 
-    pub fn cut_internal_vim(self: *Self, ctx: Context) Result {
-        const primary = self.get_primary();
-        const b = self.buf_for_update() catch return;
-        var root = b.root;
-        const clipboard = tui.clipboard();
-        clipboard.start_group();
-        if (self.cursels.items.len == 1 and primary.selection == null)
-            try self.select_line_at_cursor(root, primary, .include_eol);
-        for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-            const cut_text, root = try self.cut_selection(root, cursel, clipboard.allocator);
-            clipboard.add_chunk(cut_text);
-        };
-        try self.update_buf(root, ctx.now);
-        self.clamp(ctx.now);
-    }
-    pub const cut_internal_vim_meta: Meta = .{ .description = "Cut selection or current line (internal)" };
-
     pub fn cut(self: *Self, ctx: Context) Result {
         const b = self.buf_for_update() catch return;
         var root = b.root;
@@ -4940,31 +4923,6 @@ pub const Editor = struct {
     pub const copy_file_name_meta: Meta = .{
         .description = "Copy file name and location",
     };
-
-    pub fn copy_internal_vim(self: *Self, _: Context) Result {
-        const root = self.buf_root() catch return;
-        const clipboard = tui.clipboard();
-        clipboard.start_group();
-        for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| if (cursel.selection) |sel|
-            clipboard.add_chunk(try copy_selection(root, sel, clipboard.allocator, self.metrics));
-    }
-    pub const copy_internal_vim_meta: Meta = .{ .description = "Copy selection to internal clipboard (vim)" };
-
-    pub fn copy_line_internal_vim(self: *Self, _: Context) Result {
-        const primary = self.get_primary();
-        const root = self.buf_root() catch return;
-        if (primary.selection) |_| {} else {
-            const sel = primary.enable_selection(root, self.metrics);
-            try move_cursor_begin(root, &sel.begin, self.metrics);
-            try move_cursor_end(root, &sel.end, self.metrics);
-            try move_cursor_right(root, &sel.end, self.metrics);
-        }
-        const clipboard = tui.clipboard();
-        clipboard.start_group();
-        for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| if (cursel.selection) |sel|
-            clipboard.add_chunk(try copy_selection(root, sel, clipboard.allocator, self.metrics));
-    }
-    pub const copy_line_internal_vim_meta: Meta = .{ .description = "Copy line to internal clipboard (vim)" };
 
     pub fn paste(self: *Self, ctx: Context) Result {
         var group_idx: usize = 0;
