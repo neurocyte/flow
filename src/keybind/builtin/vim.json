@@ -150,7 +150,7 @@
             ["da`", "cut_around_backticks"],
 
             ["C", ["enter_mode", "insert"], ["cut_to_end_vim"]],
-            ["cc", ["enter_mode", "insert"], ["cut_internal_vim"]],
+            ["cc", ["enter_mode", "insert"], ["change_lines_internal_vim"]],
             ["cw", ["enter_mode", "insert"], ["cut_word_right_vim"]],
             ["cb", ["enter_mode", "insert"], ["cut_word_left_vim"]],
 
@@ -405,8 +405,8 @@
             ["Y", ["copy_lines_internal_vim"], ["cancel"], ["enter_mode", "normal"]],
             ["x", ["cut_lines_internal_vim"], ["enter_mode", "normal"]],
             ["d", ["cut_lines_internal_vim"], ["enter_mode", "normal"]],
-            ["s", ["enter_mode", "insert"], ["cut_internal_vim"]],
-            ["c", ["enter_mode", "insert"], ["cut_internal_vim"]],
+            ["s", ["enter_mode", "insert"], ["change_lines_internal_vim"]],
+            ["c", ["enter_mode", "insert"], ["change_lines_internal_vim"]],
             ["C", ["enter_mode", "insert"], ["cut_to_end_vim"]],
             ["D", "cut_to_end_vim"],
 

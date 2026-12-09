@@ -182,6 +182,37 @@ const cmds_ = struct {
     }
     pub const cut_lines_internal_vim_meta: Meta = .{ .description = "Cut selected lines to internal clipboard (vim)" };
 
+    pub fn change_lines_internal_vim(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const b = try ed.buf_for_update();
+        var root = b.root;
+        try ed.with_cursels_const(root, select_lines_textobject, ed.metrics);
+
+        const clipboard = tui.clipboard();
+        clipboard.start_group();
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            const sel = cursel.selection orelse continue;
+            var indent_end = sel.begin;
+            move_cursor_first_non_blank(root, &indent_end, ed.metrics);
+            const indent = try Editor.copy_selection(root, .{ .begin = sel.begin, .end = indent_end }, ed.allocator, ed.metrics);
+            defer ed.allocator.free(indent);
+
+            const cut_text, root = try ed.cut_selection(root, cursel, clipboard.allocator);
+            clipboard.add_chunk(cut_text);
+            // keep one line with the indent of the first changed line
+            const line = try std.mem.concat(ed.allocator, u8, &.{ indent, if (ends_with_newline(cut_text)) "\n" else "" });
+            defer ed.allocator.free(line);
+            if (line.len > 0) root = try ed.insert_line_vim(root, cursel, line, b.allocator);
+            move_cursor_first_non_blank(root, &cursel.cursor, ed.metrics);
+        };
+        try tag_linewise();
+
+        try ed.update_buf(root, ctx.now);
+        ed.clamp(ctx.now);
+    }
+    pub const change_lines_internal_vim_meta: Meta = .{ .description = "Cut selected lines to internal clipboard and keep an empty line (vim)" };
+
     pub fn paste_internal_vim_after(_: *void, ctx: Ctx) Result {
         try paste_vim(ctx, .after);
     }
