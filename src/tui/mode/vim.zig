@@ -193,6 +193,20 @@ const cmds_ = struct {
     }
     pub const move_scroll_half_page_down_vim_meta: Meta = .{ .description = "Move and scroll half a page down (vim)" };
 
+    pub fn goto_line_vim(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        try ed.send_editor_jump_source();
+        var line: usize = 0;
+        _ = ctx.args.match(.{tp.extract(&line)}) catch false;
+        const root = ed.buf_root() catch return;
+        const primary = ed.get_primary();
+        try primary.cursor.move_to(root, line -| 1, primary.cursor.col, ed.metrics);
+        ed.clamp(ctx.now);
+        try ed.send_editor_jump_destination();
+    }
+    pub const goto_line_vim_meta: Meta = .{ .description = "Go to line (vim)", .arguments = &.{.integer} };
+
     pub fn move_word_left_vim(_: *void, ctx: Ctx) Result {
         try move_cursors(ctx, move_cursor_word_left_vim);
     }

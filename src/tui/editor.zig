@@ -3781,7 +3781,7 @@ pub const Editor = struct {
         cursel.check_selection(root, metrics);
     }
 
-    fn with_selections_const_arg(self: *Self, root: Buffer.Root, move: cursor_operator_const_arg, ctx: Context) error{Stop}!void {
+    pub fn with_selections_const_arg(self: *Self, root: Buffer.Root, move: cursor_operator_const_arg, ctx: Context) error{Stop}!void {
         var someone_stopped = false;
         for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
             with_selection_const_arg(root, move, cursel, ctx, self.metrics) catch {
@@ -4129,19 +4129,6 @@ pub const Editor = struct {
         return !cursor.test_at(root, is_whitespace_or_eol, metrics);
     }
 
-    pub fn is_word_boundary_left_vim(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
-        if (is_whitespace_at_cursor(root, cursor, metrics)) return false;
-        var next = cursor.*;
-        next.move_left(root, metrics) catch return true;
-
-        const next_is_whitespace = is_whitespace_at_cursor(root, &next, metrics);
-        if (next_is_whitespace) return true;
-
-        const curr_is_non_word = is_non_word_char_at_cursor(root, cursor, metrics);
-        const next_is_non_word = is_non_word_char_at_cursor(root, &next, metrics);
-        return curr_is_non_word != next_is_non_word;
-    }
-
     fn is_non_word_boundary_left(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
         if (cursor.col == 0)
             return true;
@@ -4165,19 +4152,6 @@ pub const Editor = struct {
         if (is_non_word_char_at_cursor(root, &next, metrics))
             return true;
         return false;
-    }
-
-    pub fn is_word_boundary_right_vim(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
-        if (is_whitespace_at_cursor(root, cursor, metrics)) return false;
-        var next = cursor.*;
-        next.move_right(root, metrics) catch return true;
-
-        const next_is_whitespace = is_whitespace_at_cursor(root, &next, metrics);
-        if (next_is_whitespace) return true;
-
-        const curr_is_non_word = is_non_word_char_at_cursor(root, cursor, metrics);
-        const next_is_non_word = is_non_word_char_at_cursor(root, &next, metrics);
-        return curr_is_non_word != next_is_non_word;
     }
 
     fn is_non_word_boundary_right(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
@@ -5207,11 +5181,6 @@ pub const Editor = struct {
         try move_cursor_right(root, cursor, metrics);
     }
 
-    pub fn move_cursor_word_right_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-        try move_cursor_right(root, cursor, metrics);
-        move_cursor_right_until(root, cursor, is_word_boundary_left_vim, metrics);
-    }
-
     pub fn move_cursor_word_right_space(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
         const line_width = root.line_width(cursor.row, metrics) catch 0;
         if (cursor.col >= line_width) {
@@ -5254,12 +5223,6 @@ pub const Editor = struct {
         var line: usize = 0;
         if (!(ctx.args.match(.{tp.extract(&line)}) catch return error.Stop))
             return error.Stop;
-        try cursor.move_to(root, line -| 1, cursor.col, metrics);
-    }
-
-    fn move_cursor_to_line_vim(root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void {
-        var line: usize = 0;
-        _ = ctx.args.match(.{tp.extract(&line)}) catch false;
         try cursor.move_to(root, line -| 1, cursor.col, metrics);
     }
 
@@ -8365,27 +8328,6 @@ pub const Editor = struct {
         try self.send_editor_jump_destination();
     }
     pub const select_to_line_meta: Meta = .{ .arguments = &.{.integer} };
-
-    pub fn goto_line_vim(self: *Self, ctx: Context) Result {
-        try self.send_editor_jump_source();
-        var line: usize = 0;
-        _ = ctx.args.match(.{tp.extract(&line)}) catch false;
-        const root = self.buf_root() catch return;
-        const primary = self.get_primary();
-        try primary.cursor.move_to(root, @intCast(if (line < 1) 0 else line - 1), primary.cursor.col, self.metrics);
-        self.clamp(ctx.now);
-        try self.send_editor_jump_destination();
-    }
-    pub const goto_line_vim_meta: Meta = .{ .description = "Go to line (vim)", .arguments = &.{.integer} };
-
-    pub fn select_to_line_vim(self: *Self, ctx: Context) Result {
-        try self.send_editor_jump_source();
-        const root = self.buf_root() catch return;
-        self.with_selections_const_arg(root, move_cursor_to_line_vim, ctx) catch {};
-        self.clamp(ctx.now);
-        try self.send_editor_jump_destination();
-    }
-    pub const select_to_line_vim_meta: Meta = .{ .arguments = &.{.integer} };
 
     pub fn goto_column(self: *Self, ctx: Context) Result {
         const root = self.buf_root() catch return;

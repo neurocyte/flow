@@ -22,7 +22,7 @@ fn apply_movements(movements: []const u8, root: Buffer.Root, cursor: *Cursor, th
                 try helix.test_internal.move_cursor_long_word_right_end(root, cursor, the_metrics);
             },
             'w' => {
-                try Editor.move_cursor_word_right_vim(root, cursor, the_metrics);
+                try helix.test_internal.move_cursor_word_right_helix(root, cursor, the_metrics);
             },
             'b' => {
                 try helix.test_internal.move_cursor_word_left_helix(root, cursor, the_metrics);
