@@ -5018,43 +5018,6 @@ pub const Editor = struct {
     }
     pub const paste_meta: Meta = .{ .description = "Paste from internal clipboard", .arguments = &.{.integer} };
 
-    pub fn paste_internal_vim(self: *Self, ctx: Context) Result {
-        var text_: []const u8 = undefined;
-        const clipboard_entries: []const tui.Clipboard.Entry = if (ctx.args.buf.len > 0 and try ctx.args.match(.{tp.extract(&text_)}))
-            &[_]tui.Clipboard.Entry{.{ .text = text_ }}
-        else
-            tui.clipboard().get_group(0);
-
-        if (clipboard_entries.len == 0) {
-            self.logger.print("paste: nothing to paste", .{});
-            return;
-        }
-
-        const b = try self.buf_for_update();
-        var root = b.root;
-
-        var bytes: usize = 0;
-        var cursel_idx = self.cursels.items.len - 1;
-        var idx = clipboard_entries.len - 1;
-        while (true) {
-            const cursel_ = &self.cursels.items[cursel_idx];
-            if (cursel_.*) |*cursel| {
-                const text = clipboard_entries[idx].text;
-                root = try self.insert_line_vim(root, cursel, text, b.allocator);
-                idx = if (idx == 0) clipboard_entries.len - 1 else idx - 1;
-                bytes += text.len;
-            }
-            if (cursel_idx == 0) break;
-            cursel_idx -= 1;
-        }
-        self.logger.print("paste: {d} bytes", .{bytes});
-
-        try self.update_buf(root, ctx.now);
-        self.clamp(ctx.now);
-        self.need_render();
-    }
-    pub const paste_internal_vim_meta: Meta = .{ .description = "Paste from internal clipboard (vim)" };
-
     pub fn delete_forward(self: *Self, ctx: Context) Result {
         const b = try self.buf_for_update();
         const root = try self.delete_to(move_cursor_right, b.root, b.allocator);

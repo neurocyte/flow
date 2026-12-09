@@ -343,8 +343,8 @@
             ["~", "switch_case"],
             ["J", "join_next_line"],
 
-            ["p", ["paste_internal_vim"], ["enter_mode", "normal"]],
-            ["P", ["paste_internal_vim"], ["enter_mode", "normal"]],
+            ["p", ["paste_internal_vim_replace"], ["enter_mode", "normal"]],
+            ["P", ["paste_internal_vim_replace_keep"], ["enter_mode", "normal"]],
             ["y", ["copy_internal_vim"], ["cancel"], ["enter_mode", "normal"]],
             ["Y", ["copy_lines_internal_vim"], ["cancel"], ["enter_mode", "normal"]],
             ["x", ["cut_forward_internal"], ["enter_mode", "normal"]],
@@ -399,8 +399,8 @@
             ["gc", "toggle_comment"],
             ["J", "join_next_line"],
 
-            ["p", ["paste_internal_vim"], ["enter_mode", "normal"]],
-            ["P", ["paste_internal_vim"], ["enter_mode", "normal"]],
+            ["p", ["paste_internal_vim_replace_lines"], ["enter_mode", "normal"]],
+            ["P", ["paste_internal_vim_replace_lines_keep"], ["enter_mode", "normal"]],
             ["y", ["copy_lines_internal_vim"], ["cancel"], ["enter_mode", "normal"]],
             ["Y", ["copy_lines_internal_vim"], ["cancel"], ["enter_mode", "normal"]],
             ["x", ["cut_lines_internal_vim"], ["enter_mode", "normal"]],

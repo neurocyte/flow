@@ -192,6 +192,26 @@ const cmds_ = struct {
     }
     pub const paste_internal_vim_before_meta: Meta = .{ .description = "Paste from internal clipboard, yanked lines above the current line (vim)" };
 
+    pub fn paste_internal_vim_replace(_: *void, ctx: Ctx) Result {
+        try paste_replace_vim(ctx, .chars, .cut);
+    }
+    pub const paste_internal_vim_replace_meta: Meta = .{ .description = "Replace selection with internal clipboard, cut the selection (vim)" };
+
+    pub fn paste_internal_vim_replace_keep(_: *void, ctx: Ctx) Result {
+        try paste_replace_vim(ctx, .chars, .keep);
+    }
+    pub const paste_internal_vim_replace_keep_meta: Meta = .{ .description = "Replace selection with internal clipboard, keep the clipboard (vim)" };
+
+    pub fn paste_internal_vim_replace_lines(_: *void, ctx: Ctx) Result {
+        try paste_replace_vim(ctx, .lines, .cut);
+    }
+    pub const paste_internal_vim_replace_lines_meta: Meta = .{ .description = "Replace selected lines with internal clipboard, cut the lines (vim)" };
+
+    pub fn paste_internal_vim_replace_lines_keep(_: *void, ctx: Ctx) Result {
+        try paste_replace_vim(ctx, .lines, .keep);
+    }
+    pub const paste_internal_vim_replace_lines_keep_meta: Meta = .{ .description = "Replace selected lines with internal clipboard, keep the clipboard (vim)" };
+
     pub fn select_inside_word(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
@@ -662,11 +682,8 @@ const PastePlacement = enum { before, after };
 fn paste_vim(ctx: command.Context, placement: PastePlacement) command.Result {
     const mv = tui.mainview() orelse return;
     const ed = mv.get_active_editor() orelse return;
-    var text_: []const u8 = undefined;
-    const clipboard_entries: []const tui.Clipboard.Entry = if (ctx.args.buf.len > 0 and try ctx.args.match(.{tp.extract(&text_)}))
-        &[_]tui.Clipboard.Entry{.{ .text = text_ }}
-    else
-        tui.clipboard().get_group(0);
+    var arg_entry: [1]tui.Clipboard.Entry = undefined;
+    const clipboard_entries = try paste_entries(ctx, &arg_entry);
 
     if (clipboard_entries.len == 0) {
         ed.logger.print("paste: nothing to paste", .{});
@@ -701,6 +718,116 @@ fn paste_vim(ctx: command.Context, placement: PastePlacement) command.Result {
     ed.need_render();
 }
 
+const ReplaceSelection = enum { chars, lines };
+const ReplaceClipboard = enum { cut, keep };
+
+fn paste_replace_vim(ctx: command.Context, selection: ReplaceSelection, mode: ReplaceClipboard) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    var arg_entry: [1]tui.Clipboard.Entry = undefined;
+    const clipboard_entries = try paste_entries(ctx, &arg_entry);
+
+    if (clipboard_entries.len == 0) {
+        ed.logger.print("paste: nothing to paste", .{});
+        return;
+    }
+
+    const clipboard = tui.clipboard();
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    if (selection == .lines)
+        try ed.with_cursels_const(root, select_lines_textobject, ed.metrics);
+
+    var cut_texts: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (cut_texts.items) |text| clipboard.allocator.free(text);
+        cut_texts.deinit(ed.allocator);
+    }
+
+    var bytes: usize = 0;
+    var cursel_idx = ed.cursels.items.len - 1;
+    var idx = clipboard_entries.len - 1;
+    while (true) {
+        const cursel_ = &ed.cursels.items[cursel_idx];
+        if (cursel_.*) |*cursel| {
+            const entry = clipboard_entries[idx];
+            var cut_text: []const u8 = &.{};
+            if (cursel.selection) |_| {
+                try cut_texts.ensureUnusedCapacity(ed.allocator, 1);
+                cut_text, root = try ed.cut_selection(root, cursel, clipboard.allocator);
+                cut_texts.appendAssumeCapacity(cut_text);
+            }
+            root = try replace_selection(ed, root, cursel, entry, cut_text, selection, b.allocator);
+            idx = if (idx == 0) clipboard_entries.len - 1 else idx - 1;
+            bytes += entry.text.len;
+        }
+        if (cursel_idx == 0) break;
+        cursel_idx -= 1;
+    }
+    ed.logger.print("paste: {d} bytes", .{bytes});
+
+    if (mode == .cut and cut_texts.items.len > 0) {
+        clipboard.start_group();
+        var i = cut_texts.items.len;
+        while (i > 0) {
+            i -= 1;
+            clipboard.add_chunk(cut_texts.items[i]);
+        }
+        cut_texts.clearRetainingCapacity();
+        if (selection == .lines) try tag_linewise();
+    }
+
+    try ed.update_buf(root, ctx.now);
+    ed.clamp(ctx.now);
+    ed.need_render();
+}
+
+fn replace_selection(ed: *Editor, root: Buffer.Root, cursel: *CurSel, entry: tui.Clipboard.Entry, cut_text: []const u8, selection: ReplaceSelection, allocator: Allocator) !Buffer.Root {
+    const text = entry.text;
+    const cursor = &cursel.cursor;
+    switch (selection) {
+        .chars => {
+            if (!entry.match_meta(linewise))
+                return ed.insert_line_vim(root, cursel, text, allocator);
+            const lines = try std.mem.concat(ed.allocator, u8, &.{ "\n", text, if (ends_with_newline(text)) "" else "\n" });
+            defer ed.allocator.free(lines);
+            const root_ = try ed.insert_line_vim(root, cursel, lines, allocator);
+            cursor.row += 1;
+            move_cursor_first_non_blank(root_, cursor, ed.metrics);
+            return root_;
+        },
+        .lines => {
+            const lines = if (ends_with_newline(cut_text))
+                try std.mem.concat(ed.allocator, u8, &.{ text, if (ends_with_newline(text)) "" else "\n" })
+            else
+                try ed.allocator.dupe(u8, if (ends_with_newline(text)) text[0 .. text.len - 1] else text);
+            defer ed.allocator.free(lines);
+            const root_ = try ed.insert_line_vim(root, cursel, lines, allocator);
+            move_cursor_first_non_blank(root_, cursor, ed.metrics);
+            return root_;
+        },
+    }
+}
+
+fn paste_entries(ctx: command.Context, arg_entry: *[1]tui.Clipboard.Entry) ![]const tui.Clipboard.Entry {
+    var text: []const u8 = undefined;
+    if (ctx.args.buf.len > 0 and try ctx.args.match(.{tp.extract(&text)})) {
+        arg_entry[0] = .{ .text = text };
+        return arg_entry;
+    }
+    return tui.clipboard().get_group(0);
+}
+
+fn ends_with_newline(text: []const u8) bool {
+    return text.len > 0 and text[text.len - 1] == '\n';
+}
+
+fn move_cursor_first_non_blank(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) void {
+    cursor.move_begin();
+    while (is_tab_or_space_at_cursor(root, cursor, metrics))
+        cursor.move_right(root, metrics) catch break;
+}
+
 const linewise = .{ "vim", "linewise" };
 
 fn tag_linewise() error{OutOfMemory}!void {
@@ -711,27 +838,24 @@ fn tag_linewise() error{OutOfMemory}!void {
 fn insert_lines(ed: *Editor, root: Buffer.Root, cursel: *CurSel, text: []const u8, allocator: Allocator, placement: PastePlacement) !Buffer.Root {
     var root_ = if (cursel.selection) |_| try ed.delete_selection(root, cursel, allocator) else root;
     const cursor = &cursel.cursor;
-    const ends_with_newline = text.len > 0 and text[text.len - 1] == '\n';
     switch (placement) {
         .before => {
             cursor.move_begin();
-            const lines = try std.mem.concat(ed.allocator, u8, &.{ text, if (ends_with_newline) "" else "\n" });
+            const lines = try std.mem.concat(ed.allocator, u8, &.{ text, if (ends_with_newline(text)) "" else "\n" });
             defer ed.allocator.free(lines);
             root_ = try ed.insert_line_vim(root_, cursel, lines, allocator);
         },
         .after => {
             // insert at the end of the current line so this also works on a last line without a newline
             cursor.move_end(root_, ed.metrics);
-            const lines = try std.mem.concat(ed.allocator, u8, &.{ "\n", if (ends_with_newline) text[0 .. text.len - 1] else text });
+            const lines = try std.mem.concat(ed.allocator, u8, &.{ "\n", if (ends_with_newline(text)) text[0 .. text.len - 1] else text });
             defer ed.allocator.free(lines);
             root_ = try ed.insert_line_vim(root_, cursel, lines, allocator);
             cursor.row += 1;
         },
     }
     // like vim, leave the cursor on the first non-blank of the first pasted line
-    cursor.move_begin();
-    while (is_tab_or_space_at_cursor(root_, cursor, ed.metrics))
-        cursor.move_right(root_, ed.metrics) catch break;
+    move_cursor_first_non_blank(root_, cursor, ed.metrics);
     return root_;
 }
 
