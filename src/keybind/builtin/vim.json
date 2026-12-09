@@ -63,7 +63,7 @@
             ["B", "move_word_left"],
 
             ["^", "smart_move_begin"],
-            ["$", "move_end"],
+            ["$", "move_end_vim"],
             ["<Home>", "move_begin"],
             ["<End>", "move_end"],
             ["<CR>", ["move_down"], ["move_begin"]],
@@ -106,7 +106,7 @@
             ["o", ["enter_mode", "insert"], ["smart_insert_line_after"]],
             ["O", ["enter_mode", "insert"], ["smart_insert_line_before"]],
 
-            ["x", "cut_forward_internal"],
+            ["x", "cut_forward_vim"],
             ["X", "cut_forward_internal"],
             ["s", ["cut_forward_internal"], ["enter_mode", "insert"]],
             ["~", "switch_case"],

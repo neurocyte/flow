@@ -204,6 +204,47 @@ const cmds_ = struct {
     }
     pub const goto_line_vim_meta: Meta = .{ .description = "Go to line (vim)", .arguments = &.{.integer} };
 
+    pub fn move_end_vim(_: *void, ctx: Ctx) Result {
+        try move_cursors(ctx, move_cursor_last_char_vim);
+    }
+    pub const move_end_vim_meta: Meta = .{ .description = "Move cursor to the last character of the line (vim)" };
+
+    pub fn cut_forward_vim(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        var count: usize = 1;
+        _ = ctx.args.match(.{tp.extract(&count)}) catch false;
+        const root_ = try ed.buf_root();
+        const any_chars = for (ed.cursels.items) |cursel_| {
+            if (cursel_) |cursel| if (cursel.cursor.col < root_.line_width(cursel.cursor.row, ed.metrics) catch 0) break true;
+        } else false;
+        if (!any_chars) return;
+        const b = try ed.buf_for_update();
+        var root = b.root;
+        const clipboard = tui.clipboard();
+        clipboard.start_group();
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            cursel.selection = null;
+            const line_width = root.line_width(cursel.cursor.row, ed.metrics) catch 0;
+            if (cursel.cursor.col >= line_width) continue;
+            var end = cursel.cursor;
+            for (0..@max(count, 1)) |_| {
+                if (end.col >= line_width) break;
+                end.move_right(root, ed.metrics) catch break;
+            }
+            cursel.selection = .{ .begin = cursel.cursor, .end = end };
+            const cut_text, root = try ed.cut_selection(root, cursel, clipboard.allocator);
+            clipboard.add_chunk(cut_text);
+        };
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            move_cursor_off_eol(root, &cursel.cursor, ed.metrics);
+            cursel.cursor.target = cursel.cursor.col;
+        };
+        try ed.update_buf(root, ctx.now);
+        ed.clamp(ctx.now);
+    }
+    pub const cut_forward_vim_meta: Meta = .{ .description = "Cut [count] characters under the cursor, not past the line end (vim)", .arguments = &.{.integer} };
+
     pub fn move_buffer_end_vim(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
@@ -1523,6 +1564,12 @@ fn select_lines_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.M
     sel.begin.move_begin();
     sel.end.move_end(root, metrics);
     sel.end.move_right(root, metrics) catch {}; // may be impossible to get eol (e.g., we're at eof)
+}
+
+fn move_cursor_last_char_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    cursor.move_end(root, metrics);
+    move_cursor_off_eol(root, cursor, metrics);
+    cursor.target = std.math.maxInt(u32);
 }
 
 fn move_cursor_off_eol(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) void {
