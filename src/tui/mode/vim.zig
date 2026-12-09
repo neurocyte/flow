@@ -165,22 +165,22 @@ const cmds_ = struct {
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
-        try ed.with_cursels_const(root, select_lines_textobject, ed.metrics);
+        try select_lines_count(ed, root, ctx);
         try ed.copy_internal_vim(ctx);
         try tag_linewise();
     }
-    pub const copy_lines_internal_vim_meta: Meta = .{ .description = "Copy selected lines to internal clipboard (vim)" };
+    pub const copy_lines_internal_vim_meta: Meta = .{ .description = "Copy selected lines to internal clipboard (vim)", .arguments = &.{.integer} };
 
     pub fn cut_lines_internal_vim(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
-        try ed.with_cursels_const(root, select_lines_textobject, ed.metrics);
+        try select_lines_count(ed, root, ctx);
         try ed.cut_internal_vim(ctx);
         try tag_linewise();
     }
-    pub const cut_lines_internal_vim_meta: Meta = .{ .description = "Cut selected lines to internal clipboard (vim)" };
+    pub const cut_lines_internal_vim_meta: Meta = .{ .description = "Cut selected lines to internal clipboard (vim)", .arguments = &.{.integer} };
 
     pub fn change_lines_internal_vim(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
@@ -896,6 +896,20 @@ fn select_lines_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.M
     sel.begin.move_begin();
     sel.end.move_end(root, metrics);
     sel.end.move_right(root, metrics) catch {}; // may be impossible to get eol (e.g., we're at eof)
+}
+
+fn select_lines_count(ed: *Editor, root: Buffer.Root, ctx: command.Context) error{Stop}!void {
+    var count: usize = 1;
+    _ = ctx.args.match(.{tp.extract(&count)}) catch false;
+    if (count > 1) for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        if (cursel.selection != null) continue;
+        const sel = cursel.enable_selection(root, ed.metrics);
+        for (1..count) |_| {
+            sel.end.move_end(root, ed.metrics);
+            sel.end.move_right(root, ed.metrics) catch break;
+        }
+    };
+    try ed.with_cursels_const(root, select_lines_textobject, ed.metrics);
 }
 
 fn is_tab_or_space(c: []const u8) bool {
