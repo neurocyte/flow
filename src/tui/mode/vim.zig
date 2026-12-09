@@ -1208,10 +1208,11 @@ fn cut_to(ctx: command.Context, move: Editor.cursor_operator_const) command.Resu
 }
 
 fn insert_line_vim(ed: *Editor, root: Buffer.Root, cursel: *CurSel, s: []const u8, allocator: Allocator) !Buffer.Root {
-    var root_ = if (cursel.selection) |_| try ed.delete_selection(root, cursel, allocator) else root;
-    root_, const nudge = try Editor.insert_line_vim_at(root_, &cursel.cursor, s, allocator, ed.metrics);
-    ed.nudge_insert(nudge, cursel, s.len);
-    return root_;
+    const root_ = if (cursel.selection) |_| try ed.delete_selection(root, cursel, allocator) else root;
+    const row, const col, const root_ins = try root_.insert_chars(cursel.cursor.row, cursel.cursor.col, s, allocator, ed.metrics);
+    cursel.cursor.target = cursel.cursor.col;
+    ed.nudge_insert(.insert(.{ .begin = cursel.cursor, .end = .{ .row = row, .col = col } }, root_, root_ins, ed.metrics), cursel, s.len);
+    return root_ins;
 }
 
 fn move_cursor_end_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {

@@ -4615,12 +4615,6 @@ pub const Editor = struct {
         return root_;
     }
 
-    pub fn insert_line_vim_at(root: Buffer.Root, cursor: *Cursor, s: []const u8, allocator: Allocator, metrics: Buffer.Metrics) !struct { Buffer.Root, Buffer.Nudge } {
-        const row, const col, const root_ = try root.insert_chars(cursor.row, cursor.col, s, allocator, metrics);
-        cursor.target = cursor.col;
-        return .{ root_, .insert(.{ .begin = cursor.*, .end = .{ .row = row, .col = col } }, root, root_, metrics) };
-    }
-
     pub fn cut_to(self: *Self, move: cursor_operator_const, root_: Buffer.Root) !Buffer.Root {
         var all_stop = true;
         var root = root_;
