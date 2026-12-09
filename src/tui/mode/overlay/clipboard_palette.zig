@@ -21,7 +21,7 @@ pub const Entry = struct {
 };
 
 pub fn load_entries(palette: *Type) !usize {
-    const history = tui.clipboard_get_history() orelse &.{};
+    const history = tui.clipboard().get_history();
 
     if (history.len > 0) {
         var idx = history.len - 1;
@@ -55,10 +55,10 @@ pub fn add_list_box_entry(palette: *Type, entry: *Entry, matches: ?[]const usize
 
     var hint: std.Io.Writer.Allocating = .init(palette.allocator);
     defer hint.deinit();
-    const clipboard_ = tui.clipboard_get_history();
-    const clipboard = clipboard_ orelse &.{};
-    const clipboard_entry: tui.ClipboardEntry = if (clipboard_) |_| clipboard[entry.idx] else .{};
-    const group_idx = tui.clipboard_current_group() - clipboard_entry.group;
+    const clipboard = tui.clipboard();
+    const history = clipboard.get_history();
+    const clipboard_entry: tui.Clipboard.Entry = if (entry.idx < history.len) history[entry.idx] else .{};
+    const group_idx = clipboard.current_group() - clipboard_entry.group;
     const item = clipboard_entry.text;
     var line_count: usize = 1;
     for (0..item.len) |i| if (item[i] == '\n') {
@@ -89,7 +89,7 @@ fn select(list_box: **Type.ListBoxType, button: *Type.ButtonType, _: Type.Pos) v
     if (!(cbor.matchValue(&iter, cbor.extract(&idx)) catch false)) return;
     tp.self_pid().send(.{ "cmd", "exit_overlay_mode" }) catch |e| list_box.*.opts.ctx.logger.err("clipboard_palette", e);
 
-    const history = tui.clipboard_get_history() orelse return;
+    const history = tui.clipboard().get_history();
     if (history.len <= idx) return;
     tui.paste(history[idx].text, .{}) catch {};
 }

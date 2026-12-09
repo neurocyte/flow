@@ -55,10 +55,11 @@ pub fn receive(self: *Self, from: tp.pid_ref, m: tp.message) error{Exit}!bool {
 }
 
 pub fn copy_to_clipboard(text: []const u8) void {
-    const owned = tui.clipboard_allocator().dupe(u8, text) catch return;
-    tui.clipboard_clear_all();
-    tui.clipboard_start_group();
-    tui.clipboard_add_chunk(owned);
+    const clipboard = tui.clipboard();
+    const owned = clipboard.allocator.dupe(u8, text) catch return;
+    clipboard.clear_all();
+    clipboard.start_group();
+    clipboard.add_chunk(owned);
     tui.clipboard_send_to_system() catch {};
 }
 

@@ -661,12 +661,12 @@ fn paste_vim(ctx: command.Context, placement: PastePlacement) command.Result {
     const mv = tui.mainview() orelse return;
     const ed = mv.get_active_editor() orelse return;
     var text_: []const u8 = undefined;
-    const clipboard: []const tui.ClipboardEntry = if (ctx.args.buf.len > 0 and try ctx.args.match(.{tp.extract(&text_)}))
-        &[_]tui.ClipboardEntry{.{ .text = text_ }}
+    const clipboard_entries: []const tui.Clipboard.Entry = if (ctx.args.buf.len > 0 and try ctx.args.match(.{tp.extract(&text_)}))
+        &[_]tui.Clipboard.Entry{.{ .text = text_ }}
     else
-        tui.clipboard_get_group(0);
+        tui.clipboard().get_group(0);
 
-    if (clipboard.len == 0) {
+    if (clipboard_entries.len == 0) {
         ed.logger.print("paste: nothing to paste", .{});
         return;
     }
@@ -676,16 +676,16 @@ fn paste_vim(ctx: command.Context, placement: PastePlacement) command.Result {
 
     var bytes: usize = 0;
     var cursel_idx = ed.cursels.items.len - 1;
-    var idx = clipboard.len - 1;
+    var idx = clipboard_entries.len - 1;
     while (true) {
         const cursel_ = &ed.cursels.items[cursel_idx];
         if (cursel_.*) |*cursel| {
-            const text = clipboard[idx].text;
+            const text = clipboard_entries[idx].text;
             root = if (is_linewise(text))
                 try insert_lines(ed, root, cursel, text, b.allocator, placement)
             else
                 try ed.insert_line_vim(root, cursel, text, b.allocator);
-            idx = if (idx == 0) clipboard.len - 1 else idx - 1;
+            idx = if (idx == 0) clipboard_entries.len - 1 else idx - 1;
             bytes += text.len;
         }
         if (cursel_idx == 0) break;

@@ -1247,14 +1247,15 @@ const cmds = struct {
     pub const terminal_send_input_meta: Meta = .{ .arguments = &.{.string} };
 
     pub fn terminal_copy_selection(self: *Self, _: Ctx) Result {
-        const text = (try self.selection_text(tui.clipboard_allocator())) orelse return;
+        const clipboard = tui.clipboard();
+        const text = (try self.selection_text(clipboard.allocator)) orelse return;
         if (text.len == 0) {
-            self.allocator.free(text);
+            clipboard.allocator.free(text);
             return;
         }
-        tui.clipboard_clear_all();
-        tui.clipboard_start_group();
-        tui.clipboard_add_chunk(text);
+        clipboard.clear_all();
+        clipboard.start_group();
+        clipboard.add_chunk(text);
         tui.clipboard_send_to_system() catch {};
     }
     pub const terminal_copy_selection_meta: Meta = .{ .description = "Terminal: Copy" };

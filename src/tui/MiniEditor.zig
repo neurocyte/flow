@@ -184,8 +184,9 @@ fn changed(self: *Self) void {
 
 fn copy_selection(self: *Self) !void {
     const text = self.buffer.selected_text() orelse return;
-    tui.clipboard_start_group();
-    tui.clipboard_add_chunk(try tui.clipboard_allocator().dupe(u8, text));
+    const clipboard = tui.clipboard();
+    clipboard.start_group();
+    clipboard.add_chunk(try clipboard.allocator.dupe(u8, text));
     return tui.clipboard_send_to_system();
 }
 

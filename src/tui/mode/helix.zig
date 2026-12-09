@@ -320,7 +320,7 @@ const cmds_ = struct {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const b = try ed.buf_for_update();
-        tui.clipboard_start_group();
+        tui.clipboard().start_group();
         const root = try ed.cut_to(move_noop, b.root);
         try ed.update_buf(root, ctx.now);
         ed.clamp(ctx.now);
@@ -452,10 +452,11 @@ const cmds_ = struct {
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
 
-        tui.clipboard_start_group();
+        const clipboard = tui.clipboard();
+        clipboard.start_group();
 
         for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| if (cursel.selection) |sel|
-            tui.clipboard_add_chunk(try Editor.copy_selection(root, sel, tui.clipboard_allocator(), ed.metrics));
+            clipboard.add_chunk(try Editor.copy_selection(root, sel, clipboard.allocator, ed.metrics));
 
         ed.logger.print("copy: {d} selections", .{ed.cursels.items.len});
     }
@@ -1256,12 +1257,13 @@ fn paste_helix(ctx: command.Context, do_paste: pasting_function) command.Result 
     const ed = mv.get_active_editor() orelse return;
     var text_: []const u8 = undefined;
 
-    const clipboard: []const tui.ClipboardEntry = if (ctx.args.buf.len > 0 and try ctx.args.match(.{tp.extract(&text_)}))
-        &[_]tui.ClipboardEntry{.{ .text = text_ }}
+    const clipboard = tui.clipboard();
+    const clipboard_entries: []const tui.Clipboard.Entry = if (ctx.args.buf.len > 0 and try ctx.args.match(.{tp.extract(&text_)}))
+        &[_]tui.Clipboard.Entry{.{ .text = text_ }}
     else
-        tui.clipboard_get_group(0);
+        clipboard.get_group(0);
 
-    if (clipboard.len == 0) {
+    if (clipboard_entries.len == 0) {
         ed.logger.print("paste: nothing to paste", .{});
         return;
     }
@@ -1275,12 +1277,12 @@ fn paste_helix(ctx: command.Context, do_paste: pasting_function) command.Result 
 
     var bytes: usize = 0;
     for (ed.cursels.items, 0..) |*cursel_, idx| if (cursel_.*) |*cursel| {
-        if (idx < clipboard.len) {
-            root = try do_paste(ed, root, cursel, clipboard[idx].text, b.allocator);
-            bytes += clipboard[idx].text.len;
+        if (idx < clipboard_entries.len) {
+            root = try do_paste(ed, root, cursel, clipboard_entries[idx].text, b.allocator);
+            bytes += clipboard_entries[idx].text.len;
         } else {
-            bytes += clipboard[clipboard.len - 1].text.len;
-            root = try do_paste(ed, root, cursel, clipboard[clipboard.len - 1].text, b.allocator);
+            bytes += clipboard_entries[clipboard_entries.len - 1].text.len;
+            root = try do_paste(ed, root, cursel, clipboard_entries[clipboard_entries.len - 1].text, b.allocator);
         }
     };
     ed.logger.print("paste: {d} bytes", .{bytes});

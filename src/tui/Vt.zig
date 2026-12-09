@@ -378,10 +378,11 @@ pub fn process_event(self: *@This(), event: Terminal.Event) !void {
         .osc_copy => |copy| switch (copy.selection) {
             // Terminal app wrote to the clipboard via OSC 52.
             .clipboard => {
-                const owned = try tui.clipboard_allocator().dupe(u8, copy.text);
-                tui.clipboard_clear_all();
-                tui.clipboard_start_group();
-                tui.clipboard_add_chunk(owned);
+                const clipboard = tui.clipboard();
+                const owned = try clipboard.allocator.dupe(u8, copy.text);
+                clipboard.clear_all();
+                clipboard.start_group();
+                clipboard.add_chunk(owned);
                 tui.clipboard_send_to_system() catch {};
             },
             // Terminal app wrote to the primary selection via OSC 52.

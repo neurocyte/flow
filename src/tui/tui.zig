@@ -26,6 +26,7 @@ const EventHandler = @import("EventHandler");
 const keybind = @import("keybind");
 const syntax = @import("syntax");
 
+pub const Clipboard = @import("Clipboard.zig");
 const Widget = @import("Widget.zig");
 const MessageFilter = @import("MessageFilter.zig");
 const MainView = @import("mainview.zig");
@@ -122,8 +123,7 @@ enable_input_idle_timer: bool = true,
 enable_mouse_idle_timer: bool = false,
 query_cache_: *syntax.QueryCache,
 frames_rendered_: usize = 0,
-clipboard: ?std.ArrayList(ClipboardEntry) = null,
-clipboard_current_group_number: usize = 0,
+clipboard_: Clipboard,
 paste_requests: std.ArrayList(PasteRequest) = .empty,
 log_followers: std.ArrayList(command.Reply) = .empty,
 trace_followers: std.ArrayList(TraceFollower) = .empty,
@@ -211,11 +211,6 @@ const VcsTerminalRequest = struct {
 pub const PaletteType = enum {
     open_recent,
     vcs_status,
-};
-
-pub const ClipboardEntry = struct {
-    text: []const u8 = &.{},
-    group: usize = 0,
 };
 
 pub const PasteRequester = union(enum) {
@@ -336,6 +331,7 @@ fn init(allocator: Allocator) InitError!*Self {
                 std.log.info("dbus init failed: {t}", .{e});
                 break :blk null;
             },
+        .clipboard_ = .init(allocator),
     };
     instance_ = self;
     defer instance_ = null;
@@ -544,7 +540,7 @@ fn deinit(self: *Self) void {
     self.logger.deinit();
     self.query_cache_.deinit();
     root.free_config(self.allocator, self.config_bufs);
-    self.clipboard_deinit();
+    self.clipboard_.deinit();
     self.paste_requests.deinit(self.allocator);
     self.log_followers.deinit(self.allocator);
     self.trace_followers.deinit(self.allocator);
@@ -1466,7 +1462,7 @@ pub fn paste_to_editor(text: []const u8) !void {
         return;
     }
     {
-        const text_ = try clipboard_system_clipboard_text(self.allocator);
+        const text_ = try self.clipboard_.system_clipboard_text(self.allocator);
         defer self.allocator.free(text_);
         if (std.mem.eql(u8, text_, text))
             return command.executeName("paste", command.fmt(.{0}));
@@ -3451,9 +3447,7 @@ const cmds = struct {
         var idx: usize = 0;
         if (!try ctx.args.match(.{tp.extract(&idx)}))
             return error.InvalidClipboardDeleteArgument;
-        const clipboard = if (self.clipboard) |*clipboard| clipboard else return;
-        const removed = clipboard.orderedRemove(idx);
-        self.allocator.free(removed.text);
+        self.clipboard_.remove(idx);
     }
     pub const clipboard_delete_meta: Meta = .{};
 
@@ -4464,106 +4458,14 @@ fn widget_type_config_variable(widget_type: WidgetType) *ConfigWidgetStyle {
     };
 }
 
-fn clipboard_deinit(self: *Self) void {
-    if (self.clipboard) |*clipboard| {
-        for (clipboard.items) |chunk|
-            self.allocator.free(chunk.text);
-        clipboard.deinit(self.allocator);
-    }
-    self.clipboard = null;
-}
-
-pub fn clipboard_allocator() Allocator {
+pub fn clipboard() *Clipboard {
     const self = current();
-    return self.allocator;
-}
-
-pub fn clipboard_get_history() ?[]const ClipboardEntry {
-    const self = current();
-    return if (self.clipboard) |clipboard| clipboard.items else null;
-}
-
-pub fn clipboard_peek_chunk() ?[]const u8 {
-    const self = current();
-    const clipboard = self.clipboard orelse return null;
-    return clipboard[clipboard.len - 1].text;
-}
-
-pub fn clipboard_start_group() void {
-    const self = current();
-    self.clipboard_current_group_number += 1;
-}
-
-pub fn clipboard_current_group() usize {
-    const self = current();
-    return self.clipboard_current_group_number;
-}
-
-pub fn clipboard_group_size(group: usize) usize {
-    const self = current();
-    const clipboard = self.clipboard orelse return 0;
-    var count: usize = 0;
-    var idx: usize = clipboard.len - 1;
-    while (clipboard[idx].group != group) {
-        if (idx == 0) return 0 else idx -= 1;
-    }
-    while (clipboard[idx].group == group) {
-        count += 1;
-        if (idx == 0) break else idx -= 1;
-    }
-    return count;
-}
-
-pub fn clipboard_get_group(group_idx: usize) []const ClipboardEntry {
-    const self = current();
-    const clipboard = (self.clipboard orelse return &.{}).items;
-    const group = self.clipboard_current_group_number - group_idx;
-    if (clipboard.len == 0) return &.{};
-    var group_end: usize = clipboard.len;
-    while (clipboard[group_end - 1].group != group) {
-        if (group_end == 1) return &.{} else group_end -= 1;
-    }
-    var group_begin: usize = group_end;
-    while (clipboard[group_begin - 1].group == group) {
-        group_begin -= 1;
-        if (group_begin == 0) break;
-    }
-    return clipboard[group_begin..group_end];
-}
-
-pub fn clipboard_clear_all() void {
-    const self = current();
-    self.clipboard_deinit();
-    self.clipboard_current_group_number = 0;
-}
-
-pub fn clipboard_add_chunk(text: []const u8) void {
-    const self = current();
-    const clipboard = if (self.clipboard) |*clipboard| clipboard else blk: {
-        self.clipboard = .empty;
-        break :blk &self.clipboard.?;
-    };
-    const chunk = clipboard.addOne(self.allocator) catch @panic("OOM clipboard_add_chunk");
-    chunk.text = text;
-    chunk.group = self.clipboard_current_group_number;
-}
-
-fn clipboard_system_clipboard_text(allocator: std.mem.Allocator) error{ Stop, WriteFailed, OutOfMemory }![]const u8 {
-    var buffer: std.Io.Writer.Allocating = .init(allocator);
-    defer buffer.deinit();
-    const writer = &buffer.writer;
-    const clipboard = clipboard_get_group(0);
-    var first = true;
-    for (clipboard) |chunk| {
-        if (first) first = false else try writer.writeByte('\n');
-        try writer.writeAll(chunk.text);
-    }
-    return buffer.toOwnedSlice();
+    return &self.clipboard_;
 }
 
 pub fn clipboard_send_to_system() error{ Stop, WriteFailed, OutOfMemory }!void {
     const self = current();
-    const text = try clipboard_system_clipboard_text(self.allocator);
+    const text = try self.clipboard_.system_clipboard_text(self.allocator);
     defer self.allocator.free(text);
     return self.clipboard_send_to_system_internal(text);
 }

@@ -4523,16 +4523,7 @@ pub fn write_state(self: *Self, writer: *std.Io.Writer) WriteStateError!void {
         try cbor.writeValue(writer, null);
     }
 
-    if (tui.clipboard_get_history()) |clipboard| {
-        try cbor.writeArrayHeader(writer, clipboard.len);
-        for (clipboard) |item| {
-            try cbor.writeArrayHeader(writer, 2);
-            try cbor.writeValue(writer, item.group);
-            try cbor.writeValue(writer, item.text);
-        }
-    } else {
-        try cbor.writeValue(writer, null);
-    }
+    try tui.clipboard().write_state(writer);
 
     const buffer_manager = tui.get_buffer_manager() orelse @panic("tabs no buffer manager");
     try buffer_manager.write_state(writer);
@@ -4613,22 +4604,8 @@ fn extract_state(self: *Self, iter: *[]const u8, mode: enum { no_project, with_p
     }
     logger.print("restored editor_file_path: {s} ({d} bytes)", .{ editor_file_path orelse "(null)", prev_len - iter.len });
 
-    tui.clipboard_clear_all();
     prev_len = iter.len;
-    var len = try cbor.decodeArrayHeader(iter);
-    var prev_group: usize = 0;
-    const clipboard_allocator = tui.clipboard_allocator();
-    while (len > 0) : (len -= 1) {
-        const len_ = try cbor.decodeArrayHeader(iter);
-        if (len_ != 2) return error.MatchClipboardArrayFailed;
-        var group: usize = 0;
-        var text: []const u8 = undefined;
-        if (!try cbor.matchValue(iter, cbor.extract(&group))) return error.MatchClipboardGroupFailed;
-        if (!try cbor.matchValue(iter, cbor.extract(&text))) return error.MatchClipboardTextFailed;
-        if (prev_group != group) tui.clipboard_start_group();
-        prev_group = group;
-        tui.clipboard_add_chunk(try clipboard_allocator.dupe(u8, text));
-    }
+    try tui.clipboard().extract_state(iter);
     logger.print("restored clipboard ({d} bytes)", .{prev_len - iter.len});
 
     prev_len = iter.len;
