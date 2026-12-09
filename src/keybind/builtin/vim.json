@@ -149,10 +149,10 @@
             ["da\"", "cut_around_double_quotes"],
             ["da`", "cut_around_backticks"],
 
-            ["C", ["enter_mode", "insert"], ["cut_to_end_vim"]],
+            ["C", ["change_to_end_vim"], ["enter_mode", "insert"]],
             ["cc", ["enter_mode", "insert"], ["change_lines_internal_vim"]],
-            ["cw", ["enter_mode", "insert"], ["cut_word_right_vim"]],
-            ["cb", ["enter_mode", "insert"], ["cut_word_left_vim"]],
+            ["cw", ["change_word_right_vim"], ["enter_mode", "insert"]],
+            ["cb", ["change_word_left_vim"], ["enter_mode", "insert"]],
 
             ["ciw", ["enter_mode", "insert"], ["cut_inside_word"]],
             ["ci(", ["enter_mode", "insert"], ["cut_inside_parentheses"]],
@@ -353,7 +353,7 @@
             ["d", ["cut_forward_internal"], ["enter_mode", "normal"]],
             ["s", ["enter_mode", "insert"], ["cut_forward_internal"]],
             ["c", ["enter_mode", "insert"], ["cut_forward_internal"]],
-            ["C", ["enter_mode", "insert"], ["cut_to_end_vim"]],
+            ["C", ["change_to_end_vim"], ["enter_mode", "insert"]],
             ["D", "cut_to_end_vim"],
 
             ["0", "visual_begin_or_add_integer_argument_zero"],
@@ -409,7 +409,7 @@
             ["d", ["cut_lines_internal_vim"], ["enter_mode", "normal"]],
             ["s", ["enter_mode", "insert"], ["change_lines_internal_vim"]],
             ["c", ["enter_mode", "insert"], ["change_lines_internal_vim"]],
-            ["C", ["enter_mode", "insert"], ["cut_to_end_vim"]],
+            ["C", ["change_to_end_vim"], ["enter_mode", "insert"]],
             ["D", "cut_to_end_vim"],
 
             ["0", "move_begin_or_add_integer_argument_zero"],
@@ -448,7 +448,7 @@
         "line_numbers": "absolute",
         "cursor": "beam",
         "inherit_breakout": [["<C-o>", "normal"]],
-        "init_command": ["pause_undo_history"],
+        "init_command": ["pause_undo_history_vim"],
         "deinit_command": ["resume_undo_history"],
         "press": [
             ["<Esc>", ["move_left_vim"], ["enter_mode", "normal"]],
