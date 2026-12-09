@@ -118,7 +118,7 @@
             ["d$", "cut_to_end_vim"],
             ["dw", "cut_word_right_vim"],
             ["db", "cut_word_left_vim"],
-            ["dd", "cut_internal_vim"],
+            ["dd", "cut_lines_internal_vim"],
             ["dG", "cut_buffer_end"],
             ["dgg", "cut_buffer_begin"],
             ["\"_dd", "delete_line"],
@@ -181,8 +181,8 @@
             ["ca`", ["enter_mode", "insert"], ["cut_around_backticks"]],
 
             ["D", "cut_to_end_vim"],
-            ["Y", ["copy_line_internal_vim"], ["cancel"]],
-            ["yy", ["copy_line_internal_vim"], ["cancel"]],
+            ["Y", ["copy_lines_internal_vim"], ["cancel"]],
+            ["yy", ["copy_lines_internal_vim"], ["cancel"]],
             ["p", "paste_internal_vim_after"],
             ["P", "paste_internal_vim_before"],
 

@@ -167,6 +167,7 @@ const cmds_ = struct {
 
         try ed.with_cursels_const(root, select_lines_textobject, ed.metrics);
         try ed.copy_internal_vim(ctx);
+        try tag_linewise();
     }
     pub const copy_lines_internal_vim_meta: Meta = .{ .description = "Copy selected lines to internal clipboard (vim)" };
 
@@ -177,6 +178,7 @@ const cmds_ = struct {
 
         try ed.with_cursels_const(root, select_lines_textobject, ed.metrics);
         try ed.cut_internal_vim(ctx);
+        try tag_linewise();
     }
     pub const cut_lines_internal_vim_meta: Meta = .{ .description = "Cut selected lines to internal clipboard (vim)" };
 
@@ -680,8 +682,9 @@ fn paste_vim(ctx: command.Context, placement: PastePlacement) command.Result {
     while (true) {
         const cursel_ = &ed.cursels.items[cursel_idx];
         if (cursel_.*) |*cursel| {
-            const text = clipboard_entries[idx].text;
-            root = if (is_linewise(text))
+            const entry = clipboard_entries[idx];
+            const text = entry.text;
+            root = if (entry.match_meta(linewise))
                 try insert_lines(ed, root, cursel, text, b.allocator, placement)
             else
                 try ed.insert_line_vim(root, cursel, text, b.allocator);
@@ -698,23 +701,28 @@ fn paste_vim(ctx: command.Context, placement: PastePlacement) command.Result {
     ed.need_render();
 }
 
-/// Text yanked or cut as whole lines (yy, dd, V..y, V..d) always ends with a newline
-fn is_linewise(text: []const u8) bool {
-    return text.len > 0 and text[text.len - 1] == '\n';
+const linewise = .{ "vim", "linewise" };
+
+fn tag_linewise() error{OutOfMemory}!void {
+    const clipboard = tui.clipboard();
+    try clipboard.group_add_meta(clipboard.current_group(), linewise);
 }
 
 fn insert_lines(ed: *Editor, root: Buffer.Root, cursel: *CurSel, text: []const u8, allocator: Allocator, placement: PastePlacement) !Buffer.Root {
     var root_ = if (cursel.selection) |_| try ed.delete_selection(root, cursel, allocator) else root;
     const cursor = &cursel.cursor;
+    const ends_with_newline = text.len > 0 and text[text.len - 1] == '\n';
     switch (placement) {
         .before => {
             cursor.move_begin();
-            root_ = try ed.insert_line_vim(root_, cursel, text, allocator);
+            const lines = try std.mem.concat(ed.allocator, u8, &.{ text, if (ends_with_newline) "" else "\n" });
+            defer ed.allocator.free(lines);
+            root_ = try ed.insert_line_vim(root_, cursel, lines, allocator);
         },
         .after => {
             // insert at the end of the current line so this also works on a last line without a newline
             cursor.move_end(root_, ed.metrics);
-            const lines = try std.mem.concat(ed.allocator, u8, &.{ "\n", text[0 .. text.len - 1] });
+            const lines = try std.mem.concat(ed.allocator, u8, &.{ "\n", if (ends_with_newline) text[0 .. text.len - 1] else text });
             defer ed.allocator.free(lines);
             root_ = try ed.insert_line_vim(root_, cursel, lines, allocator);
             cursor.row += 1;
