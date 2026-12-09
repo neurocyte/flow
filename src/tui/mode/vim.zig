@@ -163,6 +163,36 @@ const cmds_ = struct {
     }
     pub const copy_internal_vim_meta: Meta = .{ .description = "Copy selection to internal clipboard (vim)" };
 
+    pub fn move_left_vim(_: *void, ctx: Ctx) Result {
+        try move_cursors(ctx, move_cursor_left_vim);
+    }
+    pub const move_left_vim_meta: Meta = .{ .description = "Move cursor left (vim)", .arguments = &.{.integer} };
+
+    pub fn move_right_vim(_: *void, ctx: Ctx) Result {
+        try move_cursors(ctx, move_cursor_right_vim);
+    }
+    pub const move_right_vim_meta: Meta = .{ .description = "Move cursor right (vim)", .arguments = &.{.integer} };
+
+    pub fn move_up_vim(_: *void, ctx: Ctx) Result {
+        try move_cursors(ctx, move_cursor_up_vim);
+    }
+    pub const move_up_vim_meta: Meta = .{ .description = "Move cursor up (vim)", .arguments = &.{.integer} };
+
+    pub fn move_down_vim(_: *void, ctx: Ctx) Result {
+        try move_cursors(ctx, move_cursor_down_vim);
+    }
+    pub const move_down_vim_meta: Meta = .{ .description = "Move cursor down (vim)", .arguments = &.{.integer} };
+
+    pub fn move_scroll_half_page_up_vim(_: *void, ctx: Ctx) Result {
+        try move_scroll_half_page(ctx, .up);
+    }
+    pub const move_scroll_half_page_up_vim_meta: Meta = .{ .description = "Move and scroll half a page up (vim)" };
+
+    pub fn move_scroll_half_page_down_vim(_: *void, ctx: Ctx) Result {
+        try move_scroll_half_page(ctx, .down);
+    }
+    pub const move_scroll_half_page_down_vim_meta: Meta = .{ .description = "Move and scroll half a page down (vim)" };
+
     pub fn visual_enable_selection(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
@@ -188,22 +218,22 @@ const cmds_ = struct {
     pub const visual_cancel_meta: Meta = .{ .description = "Cancel the selection (vim visual)" };
 
     pub fn visual_left(_: *void, ctx: Ctx) Result {
-        try visual_move(ctx, Editor.move_cursor_left_vim);
+        try visual_move(ctx, move_cursor_left_vim);
     }
     pub const visual_left_meta: Meta = .{ .description = "Extend selection left (vim visual)", .arguments = &.{.integer} };
 
     pub fn visual_right(_: *void, ctx: Ctx) Result {
-        try visual_move(ctx, Editor.move_cursor_right_vim);
+        try visual_move(ctx, move_cursor_right_vim);
     }
     pub const visual_right_meta: Meta = .{ .description = "Extend selection right (vim visual)", .arguments = &.{.integer} };
 
     pub fn visual_up(_: *void, ctx: Ctx) Result {
-        try visual_move(ctx, Editor.move_cursor_up_vim);
+        try visual_move(ctx, move_cursor_up_vim);
     }
     pub const visual_up_meta: Meta = .{ .description = "Extend selection up (vim visual)", .arguments = &.{.integer} };
 
     pub fn visual_down(_: *void, ctx: Ctx) Result {
-        try visual_move(ctx, Editor.move_cursor_down_vim);
+        try visual_move(ctx, move_cursor_down_vim);
     }
     pub const visual_down_meta: Meta = .{ .description = "Extend selection down (vim visual)", .arguments = &.{.integer} };
 
@@ -1047,6 +1077,69 @@ fn copy_selections(ed: *Editor) command.Result {
     clipboard.start_group();
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| if (cursel.selection) |sel|
         clipboard.add_chunk(try Editor.copy_selection(root, sel, clipboard.allocator, ed.metrics));
+}
+
+fn move_cursors(ctx: command.Context, move: Editor.cursor_operator_const) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    ed.with_cursors_const_repeat(root, move, ctx) catch {};
+    ed.clamp(ctx.now);
+}
+
+fn is_last_char_vim(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
+    const line_width = root.line_width(cursor.row, metrics) catch return true;
+    return line_width == 0 or cursor.col >= line_width - 1;
+}
+
+fn is_eol_vim(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
+    const line_width = root.line_width(cursor.row, metrics) catch return true;
+    return line_width == 0 or cursor.col >= line_width;
+}
+
+fn move_cursor_left_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    if (cursor.col > 0) cursor.move_left(root, metrics) catch {};
+}
+
+fn move_cursor_right_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    if (!is_last_char_vim(root, cursor, metrics)) cursor.move_right(root, metrics) catch {};
+}
+
+fn move_cursor_up_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try cursor.move_up(root, metrics);
+    if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
+}
+
+fn move_cursor_down_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try cursor.move_down(root, metrics);
+    if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
+}
+
+fn move_scroll_half_page(ctx: command.Context, direction: enum { up, down }) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const cursor = ed.screen_cursor(&ed.get_primary().cursor) orelse return switch (direction) {
+        .up => ed.move_half_page_up(ctx),
+        .down => ed.move_half_page_down(ctx),
+    };
+    const root = try ed.buf_root();
+    const move: Editor.cursor_view_operator_const = switch (direction) {
+        .up => move_cursor_half_page_up_vim,
+        .down => move_cursor_half_page_down_vim,
+    };
+    ed.with_cursors_and_view_const(root, move, &ed.view) catch {};
+    const new_cursor_row = ed.get_primary().cursor.row;
+    ed.update_scroll_dest_abs(if (cursor.row > new_cursor_row) 0 else new_cursor_row - cursor.row, ctx.now);
+}
+
+fn move_cursor_half_page_up_vim(root: Buffer.Root, cursor: *Cursor, view: *const Buffer.View, metrics: Buffer.Metrics) error{Stop}!void {
+    cursor.move_half_page_up(root, view, metrics);
+    if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
+}
+
+fn move_cursor_half_page_down_vim(root: Buffer.Root, cursor: *Cursor, view: *const Buffer.View, metrics: Buffer.Metrics) error{Stop}!void {
+    cursor.move_half_page_down(root, view, metrics);
+    if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
 }
 
 const VisualRange = struct { anchor: Cursor, head: Cursor };

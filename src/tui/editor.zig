@@ -2976,7 +2976,7 @@ pub const Editor = struct {
         return row == sel.begin.row and col < sel.begin.col;
     }
 
-    inline fn screen_cursor(self: *const Self, cursor: *const Cursor) ?Cursor {
+    pub inline fn screen_cursor(self: *const Self, cursor: *const Cursor) ?Cursor {
         return if (self.view.is_visible(cursor)) .{
             .row = cursor.row - self.view.row,
             .col = cursor.col - self.view.col,
@@ -3726,7 +3726,7 @@ pub const Editor = struct {
         try move(root, &cursel.cursor, view, metrics);
     }
 
-    fn with_cursors_and_view_const(self: *Self, root: Buffer.Root, move: cursor_view_operator_const, view: *const View) error{Stop}!void {
+    pub fn with_cursors_and_view_const(self: *Self, root: Buffer.Root, move: cursor_view_operator_const, view: *const View) error{Stop}!void {
         var someone_stopped = false;
         for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
             cursel.disable_selection(root, self.metrics);
@@ -4040,7 +4040,7 @@ pub const Editor = struct {
     pub const cursor_operator_const = *const fn (root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void;
     pub const cursor_operator_const_arg = *const fn (root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void;
     pub const cursel_operator_mut_once_arg = *const fn (root: Buffer.Root, cursel: *CurSel, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void;
-    const cursor_view_operator_const = *const fn (root: Buffer.Root, cursor: *Cursor, view: *const View, metrics: Buffer.Metrics) error{Stop}!void;
+    pub const cursor_view_operator_const = *const fn (root: Buffer.Root, cursor: *Cursor, view: *const View, metrics: Buffer.Metrics) error{Stop}!void;
     const cursel_operator_const = *const fn (root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) error{Stop}!void;
     const cursor_operator = *const fn (root: Buffer.Root, cursor: *Cursor, allocator: Allocator) error{Stop}!Buffer.Root;
     const cursel_operator = *const fn (root: Buffer.Root, cursel: *CurSel, allocator: Allocator) error{Stop}!Buffer.Root;
@@ -4206,14 +4206,6 @@ pub const Editor = struct {
         return false;
     }
 
-    fn is_eol_right_vim(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
-        const line_width = root.line_width(cursor.row, metrics) catch return true;
-        if (line_width == 0) return true;
-        if (cursor.col >= line_width - 1)
-            return true;
-        return false;
-    }
-
     fn is_eol_vim(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
         const line_width = root.line_width(cursor.row, metrics) catch return true;
         if (line_width == 0) return true;
@@ -4273,20 +4265,10 @@ pub const Editor = struct {
         };
     }
 
-    pub fn move_cursor_up_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
-        try cursor.move_up(root, metrics);
-        if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
-    }
-
     pub fn move_cursor_down(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
         cursor.move_down(root, metrics) catch |e| switch (e) {
             error.Stop => cursor.move_end(root, metrics),
         };
-    }
-
-    pub fn move_cursor_down_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
-        try cursor.move_down(root, metrics);
-        if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
     }
 
     pub fn move_cursor_buffer_begin(_: Buffer.Root, cursor: *Cursor, _: Buffer.Metrics) !void {
@@ -4309,18 +4291,8 @@ pub const Editor = struct {
         cursor.move_half_page_up(root, view, metrics);
     }
 
-    fn move_cursor_half_page_up_vim(root: Buffer.Root, cursor: *Cursor, view: *const View, metrics: Buffer.Metrics) !void {
-        cursor.move_half_page_up(root, view, metrics);
-        if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
-    }
-
     fn move_cursor_half_page_down(root: Buffer.Root, cursor: *Cursor, view: *const View, metrics: Buffer.Metrics) !void {
         cursor.move_half_page_down(root, view, metrics);
-    }
-
-    fn move_cursor_half_page_down_vim(root: Buffer.Root, cursor: *Cursor, view: *const View, metrics: Buffer.Metrics) !void {
-        cursor.move_half_page_down(root, view, metrics);
-        if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
     }
 
     pub fn primary_click(self: *Self, y: c_int, x: c_int, actions: tui.MouseActions) !void {
@@ -5231,28 +5203,6 @@ pub const Editor = struct {
     }
     pub const move_right_meta: Meta = .{ .description = "Move cursor right", .arguments = &.{.integer} };
 
-    pub fn move_cursor_left_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-        move_cursor_left_unless(root, cursor, is_eol_left, metrics);
-    }
-
-    pub fn move_cursor_right_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-        move_cursor_right_unless(root, cursor, is_eol_right_vim, metrics);
-    }
-
-    pub fn move_left_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        self.with_cursors_const_repeat(root, move_cursor_left_vim, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const move_left_vim_meta: Meta = .{ .description = "Move cursor left (vim)", .arguments = &.{.integer} };
-
-    pub fn move_right_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        self.with_cursors_const_repeat(root, move_cursor_right_vim, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const move_right_vim_meta: Meta = .{ .description = "Move cursor right (vim)", .arguments = &.{.integer} };
-
     fn move_cursor_word_begin(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
         if (is_non_word_char_at_cursor(root, cursor, metrics)) {
             move_cursor_left_until(root, cursor, is_word_boundary_right, metrics);
@@ -5701,13 +5651,6 @@ pub const Editor = struct {
     }
     pub const move_up_meta: Meta = .{ .description = "Move cursor up", .arguments = &.{.integer} };
 
-    pub fn move_up_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        self.with_cursors_const_repeat(root, move_cursor_up_vim, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const move_up_vim_meta: Meta = .{ .description = "Move cursor up (vim)", .arguments = &.{.integer} };
-
     pub fn add_cursor_up(self: *Self, ctx: Context) Result {
         const root = try self.buf_root();
         var repeat: usize = 1;
@@ -5728,13 +5671,6 @@ pub const Editor = struct {
         self.clamp(ctx.now);
     }
     pub const move_down_meta: Meta = .{ .description = "Move cursor down", .arguments = &.{.integer} };
-
-    pub fn move_down_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        self.with_cursors_const_repeat(root, move_cursor_down_vim, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const move_down_vim_meta: Meta = .{ .description = "Move cursor down (vim)", .arguments = &.{.integer} };
 
     pub fn add_cursor_down(self: *Self, ctx: Context) Result {
         var repeat: usize = 1;
@@ -6408,18 +6344,6 @@ pub const Editor = struct {
     }
     pub const move_scroll_half_page_up_meta: Meta = .{ .description = "Move and scroll half a page up" };
 
-    pub fn move_scroll_half_page_up_vim(self: *Self, ctx: Context) Result {
-        if (self.screen_cursor(&self.get_primary().cursor)) |cursor| {
-            const root = try self.buf_root();
-            self.with_cursors_and_view_const(root, move_cursor_half_page_up_vim, &self.view) catch {};
-            const new_cursor_row = self.get_primary().cursor.row;
-            self.update_scroll_dest_abs(if (cursor.row > new_cursor_row) 0 else new_cursor_row - cursor.row, ctx.now);
-        } else {
-            return self.move_half_page_up(ctx);
-        }
-    }
-    pub const move_scroll_half_page_up_vim_meta: Meta = .{ .description = "Move and scroll half a page up (vim)" };
-
     pub fn move_scroll_half_page_down(self: *Self, ctx: Context) Result {
         if (self.screen_cursor(&self.get_primary().cursor)) |cursor| {
             const root = try self.buf_root();
@@ -6431,18 +6355,6 @@ pub const Editor = struct {
         }
     }
     pub const move_scroll_half_page_down_meta: Meta = .{ .description = "Move and scroll half a page down" };
-
-    pub fn move_scroll_half_page_down_vim(self: *Self, ctx: Context) Result {
-        if (self.screen_cursor(&self.get_primary().cursor)) |cursor| {
-            const root = try self.buf_root();
-            self.with_cursors_and_view_const(root, move_cursor_half_page_down_vim, &self.view) catch {};
-            const new_cursor_row = self.get_primary().cursor.row;
-            self.update_scroll_dest_abs(if (cursor.row > new_cursor_row) 0 else new_cursor_row - cursor.row, ctx.now);
-        } else {
-            return self.move_half_page_down(ctx);
-        }
-    }
-    pub const move_scroll_half_page_down_vim_meta: Meta = .{ .description = "Move and scroll half a page down (vim)" };
 
     pub fn smart_move_begin(self: *Self, ctx: Context) Result {
         const root = try self.buf_root();
