@@ -193,6 +193,48 @@ const cmds_ = struct {
     }
     pub const move_scroll_half_page_down_vim_meta: Meta = .{ .description = "Move and scroll half a page down (vim)" };
 
+    pub fn move_word_left_vim(_: *void, ctx: Ctx) Result {
+        try move_cursors(ctx, move_cursor_word_left_vim);
+    }
+    pub const move_word_left_vim_meta: Meta = .{ .description = "Move cursor left by word (vim)", .arguments = &.{.integer} };
+
+    pub fn move_word_right_vim(_: *void, ctx: Ctx) Result {
+        try move_cursors(ctx, move_cursor_word_right_vim);
+    }
+    pub const move_word_right_vim_meta: Meta = .{ .description = "Move cursor right by word (vim)", .arguments = &.{.integer} };
+
+    pub fn move_word_right_end_vim(_: *void, ctx: Ctx) Result {
+        try move_cursors(ctx, move_cursor_word_right_end_vim);
+    }
+    pub const move_word_right_end_vim_meta: Meta = .{ .description = "Move cursor right by end of word (vim)", .arguments = &.{.integer} };
+
+    pub fn cut_word_left_vim(_: *void, ctx: Ctx) Result {
+        try cut_to(ctx, move_cursor_word_left_vim);
+    }
+    pub const cut_word_left_vim_meta: Meta = .{ .description = "Cut previous word to internal clipboard (vim)" };
+
+    pub fn cut_word_right_vim(_: *void, ctx: Ctx) Result {
+        try cut_to(ctx, move_cursor_word_right_vim);
+    }
+    pub const cut_word_right_vim_meta: Meta = .{ .description = "Cut next word to internal clipboard (vim)" };
+
+    pub fn cut_to_end_vim(_: *void, ctx: Ctx) Result {
+        try cut_to(ctx, move_cursor_end_vim);
+    }
+    pub const cut_to_end_vim_meta: Meta = .{ .description = "Cut to end of line (vim)" };
+
+    pub fn select_line_vim(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const root = try ed.buf_root();
+        ed.selection_mode = .line;
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
+            try ed.select_line_at_cursor(root, cursel, .hold_cursor);
+        ed.collapse_cursors();
+        ed.clamp(ctx.now);
+    }
+    pub const select_line_vim_meta: Meta = .{ .description = "Select the line around the cursor (vim)" };
+
     pub fn visual_enable_selection(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
@@ -238,17 +280,17 @@ const cmds_ = struct {
     pub const visual_down_meta: Meta = .{ .description = "Extend selection down (vim visual)", .arguments = &.{.integer} };
 
     pub fn visual_word_right(_: *void, ctx: Ctx) Result {
-        try visual_move(ctx, Editor.move_cursor_word_right_vim);
+        try visual_move(ctx, move_cursor_word_right_vim);
     }
     pub const visual_word_right_meta: Meta = .{ .description = "Extend selection right by word (vim visual)", .arguments = &.{.integer} };
 
     pub fn visual_word_right_end(_: *void, ctx: Ctx) Result {
-        try visual_move(ctx, Editor.move_cursor_word_right_end_vim);
+        try visual_move(ctx, move_cursor_word_right_end_vim);
     }
     pub const visual_word_right_end_meta: Meta = .{ .description = "Extend selection right to end of word (vim visual)", .arguments = &.{.integer} };
 
     pub fn visual_word_left(_: *void, ctx: Ctx) Result {
-        try visual_move(ctx, Editor.move_cursor_word_left_vim);
+        try visual_move(ctx, move_cursor_word_left_vim);
     }
     pub const visual_word_left_meta: Meta = .{ .description = "Extend selection left by word (vim visual)", .arguments = &.{.integer} };
 
@@ -371,7 +413,7 @@ const cmds_ = struct {
             // keep one line with the indent of the first changed line
             const line = try std.mem.concat(ed.allocator, u8, &.{ indent, if (ends_with_newline(cut_text)) "\n" else "" });
             defer ed.allocator.free(line);
-            if (line.len > 0) root = try ed.insert_line_vim(root, cursel, line, b.allocator);
+            if (line.len > 0) root = try insert_line_vim(ed, root, cursel, line, b.allocator);
             move_cursor_first_non_blank(root, &cursel.cursor, ed.metrics);
         };
         try tag_linewise();
@@ -927,7 +969,7 @@ fn paste_vim(ctx: command.Context, placement: PastePlacement) command.Result {
                     .line_row = (if (same_line) before.?.line_row else cursel.cursor.row) + block_lines,
                 } else null;
             } else {
-                root = try ed.insert_line_vim(root, cursel, text, b.allocator);
+                root = try insert_line_vim(ed, root, cursel, text, b.allocator);
                 before = null;
             }
             idx = if (idx == 0) clipboard_entries.len - 1 else idx - 1;
@@ -1013,10 +1055,10 @@ fn replace_selection(ed: *Editor, root: Buffer.Root, cursel: *CurSel, entry: tui
     switch (selection) {
         .chars => {
             if (!entry.match_meta(linewise))
-                return ed.insert_line_vim(root, cursel, text, allocator);
+                return insert_line_vim(ed, root, cursel, text, allocator);
             const lines = try std.mem.concat(ed.allocator, u8, &.{ "\n", text, if (ends_with_newline(text)) "" else "\n" });
             defer ed.allocator.free(lines);
-            const root_ = try ed.insert_line_vim(root, cursel, lines, allocator);
+            const root_ = try insert_line_vim(ed, root, cursel, lines, allocator);
             cursor.row += 1;
             move_cursor_first_non_blank(root_, cursor, ed.metrics);
             return root_;
@@ -1027,7 +1069,7 @@ fn replace_selection(ed: *Editor, root: Buffer.Root, cursel: *CurSel, entry: tui
             else
                 try ed.allocator.dupe(u8, if (ends_with_newline(text)) text[0 .. text.len - 1] else text);
             defer ed.allocator.free(lines);
-            const root_ = try ed.insert_line_vim(root, cursel, lines, allocator);
+            const root_ = try insert_line_vim(ed, root, cursel, lines, allocator);
             move_cursor_first_non_blank(root_, cursor, ed.metrics);
             return root_;
         },
@@ -1142,6 +1184,57 @@ fn move_cursor_half_page_down_vim(root: Buffer.Root, cursor: *Cursor, view: *con
     if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
 }
 
+fn cut_to(ctx: command.Context, move: Editor.cursor_operator_const) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const b = try ed.buf_for_update();
+    const root = try ed.cut_to(move, b.root);
+    try ed.update_buf(root, ctx.now);
+    ed.clamp(ctx.now);
+}
+
+fn insert_line_vim(ed: *Editor, root: Buffer.Root, cursel: *CurSel, s: []const u8, allocator: Allocator) !Buffer.Root {
+    var root_ = if (cursel.selection) |_| try ed.delete_selection(root, cursel, allocator) else root;
+    root_, const nudge = try Editor.insert_line_vim_at(root_, &cursel.cursor, s, allocator, ed.metrics);
+    ed.nudge_insert(nudge, cursel, s.len);
+    return root_;
+}
+
+fn move_cursor_end_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    Editor.move_cursor_right_until(root, cursor, is_eol_vim, metrics);
+}
+
+fn is_word_boundary_left_vim(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
+    if (Editor.is_whitespace_at_cursor(root, cursor, metrics)) return false;
+    var next = cursor.*;
+    next.move_left(root, metrics) catch return true;
+    if (Editor.is_whitespace_at_cursor(root, &next, metrics)) return true;
+    return Editor.is_non_word_char_at_cursor(root, cursor, metrics) != Editor.is_non_word_char_at_cursor(root, &next, metrics);
+}
+
+fn is_word_boundary_right_vim(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
+    if (Editor.is_whitespace_at_cursor(root, cursor, metrics)) return false;
+    var next = cursor.*;
+    next.move_right(root, metrics) catch return true;
+    if (Editor.is_whitespace_at_cursor(root, &next, metrics)) return true;
+    return Editor.is_non_word_char_at_cursor(root, cursor, metrics) != Editor.is_non_word_char_at_cursor(root, &next, metrics);
+}
+
+fn move_cursor_word_left_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try cursor.move_left(root, metrics);
+    Editor.move_cursor_left_until(root, cursor, is_word_boundary_left_vim, metrics);
+}
+
+fn move_cursor_word_right_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try cursor.move_right(root, metrics);
+    Editor.move_cursor_right_until(root, cursor, is_word_boundary_left_vim, metrics);
+}
+
+fn move_cursor_word_right_end_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try cursor.move_right(root, metrics);
+    Editor.move_cursor_right_until(root, cursor, is_word_boundary_right_vim, metrics);
+}
+
 const VisualRange = struct { anchor: Cursor, head: Cursor };
 
 fn visual_range_of(root: Buffer.Root, cursel: *const CurSel, metrics: Buffer.Metrics) VisualRange {
@@ -1223,14 +1316,14 @@ fn insert_lines(ed: *Editor, root: Buffer.Root, cursel: *CurSel, text: []const u
             cursor.move_begin();
             const lines = try std.mem.concat(ed.allocator, u8, &.{ text, if (ends_with_newline(text)) "" else "\n" });
             defer ed.allocator.free(lines);
-            root_ = try ed.insert_line_vim(root_, cursel, lines, allocator);
+            root_ = try insert_line_vim(ed, root_, cursel, lines, allocator);
         },
         .after => {
             // insert at the end of the current line so this also works on a last line without a newline
             cursor.move_end(root_, ed.metrics);
             const lines = try std.mem.concat(ed.allocator, u8, &.{ "\n", if (ends_with_newline(text)) text[0 .. text.len - 1] else text });
             defer ed.allocator.free(lines);
-            root_ = try ed.insert_line_vim(root_, cursel, lines, allocator);
+            root_ = try insert_line_vim(ed, root_, cursel, lines, allocator);
             cursor.row += 1;
         },
     }
@@ -1294,8 +1387,8 @@ fn select_word_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Me
         }
         prev.move_right(root, metrics) catch {};
     } else {
-        Editor.move_cursor_left_until(root, &prev, Editor.is_word_boundary_left_vim, metrics);
-        Editor.move_cursor_right_until(root, &next, Editor.is_word_boundary_right_vim, metrics);
+        Editor.move_cursor_left_until(root, &prev, is_word_boundary_left_vim, metrics);
+        Editor.move_cursor_right_until(root, &next, is_word_boundary_right_vim, metrics);
         next.move_right(root, metrics) catch {};
     }
 

@@ -4206,25 +4206,12 @@ pub const Editor = struct {
         return false;
     }
 
-    fn is_eol_vim(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
-        const line_width = root.line_width(cursor.row, metrics) catch return true;
-        if (line_width == 0) return true;
-        if (cursor.col >= line_width)
-            return true;
-        return false;
-    }
-
     pub fn move_cursor_left(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
         try cursor.move_left(root, metrics);
     }
 
     pub fn move_cursor_left_until(root: Buffer.Root, cursor: *Cursor, pred: cursor_predicate, metrics: Buffer.Metrics) void {
         while (!pred(root, cursor, metrics))
-            move_cursor_left(root, cursor, metrics) catch return;
-    }
-
-    fn move_cursor_left_unless(root: Buffer.Root, cursor: *Cursor, pred: cursor_predicate, metrics: Buffer.Metrics) void {
-        if (!pred(root, cursor, metrics))
             move_cursor_left(root, cursor, metrics) catch return;
     }
 
@@ -4246,17 +4233,8 @@ pub const Editor = struct {
             move_cursor_right(root, cursor, metrics) catch return;
     }
 
-    fn move_cursor_right_unless(root: Buffer.Root, cursor: *Cursor, pred: cursor_predicate, metrics: Buffer.Metrics) void {
-        if (!pred(root, cursor, metrics))
-            move_cursor_right(root, cursor, metrics) catch return;
-    }
-
     pub fn move_cursor_end(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
         cursor.move_end(root, metrics);
-    }
-
-    fn move_cursor_end_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
-        move_cursor_right_until(root, cursor, is_eol_vim, metrics);
     }
 
     fn move_cursor_up(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
@@ -4663,13 +4641,6 @@ pub const Editor = struct {
         return root_;
     }
 
-    pub fn insert_line_vim(self: *Self, root: Buffer.Root, cursel: *CurSel, s: []const u8, allocator: Allocator) !Buffer.Root {
-        var root_ = if (cursel.selection) |_| try self.delete_selection(root, cursel, allocator) else root;
-        root_, const nudge = try insert_line_vim_at(root_, &cursel.cursor, s, allocator, self.metrics);
-        self.nudge_insert(nudge, cursel, s.len);
-        return root_;
-    }
-
     pub fn insert_line_vim_at(root: Buffer.Root, cursor: *Cursor, s: []const u8, allocator: Allocator, metrics: Buffer.Metrics) !struct { Buffer.Root, Buffer.Nudge } {
         const row, const col, const root_ = try root.insert_chars(cursor.row, cursor.col, s, allocator, metrics);
         cursor.target = cursor.col;
@@ -5055,14 +5026,6 @@ pub const Editor = struct {
     }
     pub const cut_buffer_begin_meta: Meta = .{ .description = "Cut to the beginning of the buffer (copies cut text into clipboard)" };
 
-    pub fn cut_word_left_vim(self: *Self, ctx: Context) Result {
-        const b = try self.buf_for_update();
-        const root = try self.cut_to(move_cursor_word_left_vim, b.root);
-        try self.update_buf(root, ctx.now);
-        self.clamp(ctx.now);
-    }
-    pub const cut_word_left_vim_meta: Meta = .{ .description = "Cut previous word to internal clipboard (vim)" };
-
     pub fn delete_word_right(self: *Self, ctx: Context) Result {
         const b = try self.buf_for_update();
         const root = try self.delete_to(move_cursor_word_right_space, b.root, b.allocator);
@@ -5070,14 +5033,6 @@ pub const Editor = struct {
         self.clamp(ctx.now);
     }
     pub const delete_word_right_meta: Meta = .{ .description = "Delete next word" };
-
-    pub fn cut_word_right_vim(self: *Self, ctx: Context) Result {
-        const b = try self.buf_for_update();
-        const root = try self.cut_to(move_cursor_word_right_vim, b.root);
-        try self.update_buf(root, ctx.now);
-        self.clamp(ctx.now);
-    }
-    pub const cut_word_right_vim_meta: Meta = .{ .description = "Cut next word to internal clipboard (vim)" };
 
     pub fn delete_to_begin(self: *Self, ctx: Context) Result {
         const b = try self.buf_for_update();
@@ -5144,14 +5099,6 @@ pub const Editor = struct {
         self.clamp(ctx.now);
     }
     pub const delete_line_meta: Meta = .{ .description = "Delete current line", .arguments = &.{.integer} };
-
-    pub fn cut_to_end_vim(self: *Self, ctx: Context) Result {
-        const b = try self.buf_for_update();
-        const root = try self.cut_to(move_cursor_end_vim, b.root);
-        try self.update_buf(root, ctx.now);
-        self.clamp(ctx.now);
-    }
-    pub const cut_to_end_vim_meta: Meta = .{ .description = "Cut to end of line (vim)" };
 
     pub fn join_next_line(self: *Self, ctx: Context) Result {
         const b = try self.buf_for_update();
@@ -5232,11 +5179,6 @@ pub const Editor = struct {
         move_cursor_left_until(root, cursor, is_word_boundary_left, metrics);
     }
 
-    pub fn move_cursor_word_left_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-        try move_cursor_left(root, cursor, metrics);
-        move_cursor_left_until(root, cursor, is_word_boundary_left_vim, metrics);
-    }
-
     fn move_cursor_word_left_space(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
         if (is_eol_left(root, cursor, metrics)) {
             try move_cursor_left(root, cursor, metrics);
@@ -5270,11 +5212,6 @@ pub const Editor = struct {
         move_cursor_right_until(root, cursor, is_word_boundary_left_vim, metrics);
     }
 
-    pub fn move_cursor_word_right_end_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-        try move_cursor_right(root, cursor, metrics);
-        move_cursor_right_until(root, cursor, is_word_boundary_right_vim, metrics);
-    }
-
     pub fn move_cursor_word_right_space(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
         const line_width = root.line_width(cursor.row, metrics) catch 0;
         if (cursor.col >= line_width) {
@@ -5306,33 +5243,12 @@ pub const Editor = struct {
     }
     pub const move_word_left_meta: Meta = .{ .description = "Move cursor left by word", .arguments = &.{.integer} };
 
-    pub fn move_word_left_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        self.with_cursors_const_repeat(root, move_cursor_word_left_vim, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const move_word_left_vim_meta: Meta = .{ .description = "Move cursor left by word (vim)", .arguments = &.{.integer} };
-
     pub fn move_word_right(self: *Self, ctx: Context) Result {
         const root = try self.buf_root();
         self.with_cursors_const_repeat(root, move_cursor_word_right, ctx) catch {};
         self.clamp(ctx.now);
     }
     pub const move_word_right_meta: Meta = .{ .description = "Move cursor right by word", .arguments = &.{.integer} };
-
-    pub fn move_word_right_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        self.with_cursors_const_repeat(root, move_cursor_word_right_vim, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const move_word_right_vim_meta: Meta = .{ .description = "Move cursor right by word (vim)", .arguments = &.{.integer} };
-
-    pub fn move_word_right_end_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        self.with_cursors_const_repeat(root, move_cursor_word_right_end_vim, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const move_word_right_end_vim_meta: Meta = .{ .description = "Move cursor right by end of word (vim)", .arguments = &.{.integer} };
 
     fn move_cursor_to_line(root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void {
         var line: usize = 0;
@@ -6516,17 +6432,6 @@ pub const Editor = struct {
     }
     pub const enable_selection_meta: Meta = .{ .description = "Enable selection" };
 
-    pub fn select_line_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        self.selection_mode = .line;
-        for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
-            try self.select_line_at_cursor(root, cursel, .hold_cursor);
-        self.collapse_cursors();
-
-        self.clamp(ctx.now);
-    }
-    pub const select_line_vim_meta: Meta = .{ .description = "Select the line around the cursor (vim)" };
-
     pub fn select_up(self: *Self, ctx: Context) Result {
         const root = try self.buf_root();
         try self.with_selections_const_repeat(root, move_cursor_up, ctx);
@@ -6578,33 +6483,12 @@ pub const Editor = struct {
     }
     pub const select_word_left_meta: Meta = .{ .description = "Select left by word", .arguments = &.{.integer} };
 
-    pub fn select_word_left_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        try self.with_selections_const_repeat(root, move_cursor_word_left_vim, ctx);
-        self.clamp(ctx.now);
-    }
-    pub const select_word_left_vim_meta: Meta = .{ .description = "Select left by word (vim)", .arguments = &.{.integer} };
-
     pub fn select_word_right(self: *Self, ctx: Context) Result {
         const root = try self.buf_root();
         try self.with_selections_const_repeat(root, move_cursor_word_right, ctx);
         self.clamp(ctx.now);
     }
     pub const select_word_right_meta: Meta = .{ .description = "Select right by word", .arguments = &.{.integer} };
-
-    pub fn select_word_right_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        try self.with_selections_const_repeat(root, move_cursor_word_right_vim, ctx);
-        self.clamp(ctx.now);
-    }
-    pub const select_word_right_vim_meta: Meta = .{ .description = "Select right by word (vim)", .arguments = &.{.integer} };
-
-    pub fn select_word_right_end_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        try self.with_selections_const_repeat(root, move_cursor_word_right_end_vim, ctx);
-        self.clamp(ctx.now);
-    }
-    pub const select_word_right_end_vim_meta: Meta = .{ .description = "Select right by end of word (vim)", .arguments = &.{.integer} };
 
     pub fn select_word_begin(self: *Self, ctx: Context) Result {
         const root = try self.buf_root();
@@ -6626,26 +6510,6 @@ pub const Editor = struct {
         self.clamp(ctx.now);
     }
     pub const select_to_char_left_meta: Meta = .{ .arguments = &.{.integer} };
-
-    pub fn select_to_char_left_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-            if (cursel.selection) |*sel| try sel.begin.move_right(root, self.metrics);
-        };
-        self.with_selections_const_arg(root, move_cursor_to_char_left, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const select_to_char_left_vim_meta: Meta = .{ .arguments = &.{.integer} };
-
-    pub fn select_till_char_left_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-            if (cursel.selection) |*sel| try sel.begin.move_right(root, self.metrics);
-        };
-        self.with_selections_const_arg(root, move_cursor_till_char_left, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const select_till_char_left_vim_meta: Meta = .{ .arguments = &.{.integer} };
 
     pub fn select_to_char_right(self: *Self, ctx: Context) Result {
         const root = try self.buf_root();
