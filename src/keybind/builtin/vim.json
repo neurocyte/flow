@@ -71,7 +71,7 @@
             ["+", ["move_down"], ["move_begin"]],
             ["-", ["move_up"], ["move_begin"]],
             ["gg", "goto_line_vim"],
-            ["G", "move_buffer_end"],
+            ["G", "move_buffer_end_vim"],
             ["{", "move_par_begin"],
             ["}", "move_par_end"],
             ["%", "goto_bracket"],
@@ -119,8 +119,8 @@
             ["dw", "cut_word_right_vim"],
             ["db", "cut_word_left_vim"],
             ["dd", "cut_lines_internal_vim"],
-            ["dG", "cut_buffer_end"],
-            ["dgg", "cut_buffer_begin"],
+            ["dG", "cut_buffer_end_vim"],
+            ["dgg", "cut_buffer_begin_vim"],
             ["\"_dd", "delete_line"],
 
             ["diw", "cut_inside_word"],
@@ -183,6 +183,8 @@
             ["D", "cut_to_end_vim"],
             ["Y", ["copy_lines_internal_vim"], ["cancel"]],
             ["yy", ["copy_lines_internal_vim"], ["cancel"]],
+            ["yG", "copy_buffer_end_vim"],
+            ["ygg", "copy_buffer_begin_vim"],
             ["p", "paste_internal_vim_after"],
             ["P", "paste_internal_vim_before"],
 
@@ -386,8 +388,8 @@
 
             ["^", "select_begin"],
             ["$", "select_end"],
-            ["gg", "select_buffer_begin"],
-            ["G", "select_buffer_end"],
+            ["gg", "visual_line_buffer_begin"],
+            ["G", "visual_line_buffer_end"],
 
             ["<C-b>", "move_scroll_page_up"],
             ["<C-f>", "move_scroll_page_down"],

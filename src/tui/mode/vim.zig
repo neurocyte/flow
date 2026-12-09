@@ -197,15 +197,44 @@ const cmds_ = struct {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         try ed.send_editor_jump_source();
-        var line: usize = 0;
-        _ = ctx.args.match(.{tp.extract(&line)}) catch false;
         const root = ed.buf_root() catch return;
-        const primary = ed.get_primary();
-        try primary.cursor.move_to(root, line -| 1, primary.cursor.col, ed.metrics);
+        move_cursor_to_count_line(root, &ed.get_primary().cursor, ctx, .first, ed.metrics);
         ed.clamp(ctx.now);
         try ed.send_editor_jump_destination();
     }
     pub const goto_line_vim_meta: Meta = .{ .description = "Go to line (vim)", .arguments = &.{.integer} };
+
+    pub fn move_buffer_end_vim(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        try ed.send_editor_jump_source();
+        ed.cancel_all_selections();
+        const root = ed.buf_root() catch return;
+        move_cursor_to_count_line(root, &ed.get_primary().cursor, ctx, .last, ed.metrics);
+        ed.clamp(ctx.now);
+        try ed.send_editor_jump_destination();
+    }
+    pub const move_buffer_end_vim_meta: Meta = .{ .description = "Go to the last line, or to line [count] (vim)", .arguments = &.{.integer} };
+
+    pub fn cut_buffer_begin_vim(_: *void, ctx: Ctx) Result {
+        try lines_to_count_line(ctx, .first, .cut);
+    }
+    pub const cut_buffer_begin_vim_meta: Meta = .{ .description = "Cut the lines up to the first line, or to line [count] (vim)", .arguments = &.{.integer} };
+
+    pub fn cut_buffer_end_vim(_: *void, ctx: Ctx) Result {
+        try lines_to_count_line(ctx, .last, .cut);
+    }
+    pub const cut_buffer_end_vim_meta: Meta = .{ .description = "Cut the lines down to the last line, or to line [count] (vim)", .arguments = &.{.integer} };
+
+    pub fn copy_buffer_begin_vim(_: *void, ctx: Ctx) Result {
+        try lines_to_count_line(ctx, .first, .copy);
+    }
+    pub const copy_buffer_begin_vim_meta: Meta = .{ .description = "Copy the lines up to the first line, or to line [count] (vim)", .arguments = &.{.integer} };
+
+    pub fn copy_buffer_end_vim(_: *void, ctx: Ctx) Result {
+        try lines_to_count_line(ctx, .last, .copy);
+    }
+    pub const copy_buffer_end_vim_meta: Meta = .{ .description = "Copy the lines down to the last line, or to line [count] (vim)", .arguments = &.{.integer} };
 
     pub fn move_word_left_vim(_: *void, ctx: Ctx) Result {
         try move_cursors(ctx, move_cursor_word_left_vim);
@@ -378,19 +407,29 @@ const cmds_ = struct {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         try ed.send_editor_jump_source();
-        try visual_move(ctx, move_cursor_buffer_begin_vim);
+        try visual_move_arg(ctx, move_cursor_to_first_or_count_line);
         try ed.send_editor_jump_destination();
     }
-    pub const visual_buffer_begin_meta: Meta = .{ .description = "Extend selection to first line (vim visual)" };
+    pub const visual_buffer_begin_meta: Meta = .{ .description = "Extend selection to first line (vim visual)", .arguments = &.{.integer} };
 
     pub fn visual_buffer_end(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         try ed.send_editor_jump_source();
-        try visual_move(ctx, Editor.move_cursor_buffer_end);
+        try visual_move_arg(ctx, move_cursor_to_last_or_count_line);
         try ed.send_editor_jump_destination();
     }
-    pub const visual_buffer_end_meta: Meta = .{ .description = "Extend selection to end of buffer (vim visual)" };
+    pub const visual_buffer_end_meta: Meta = .{ .description = "Extend selection to end of buffer (vim visual)", .arguments = &.{.integer} };
+
+    pub fn visual_line_buffer_begin(_: *void, ctx: Ctx) Result {
+        try visual_line_to_count_line(ctx, .first);
+    }
+    pub const visual_line_buffer_begin_meta: Meta = .{ .description = "Extend selection to first line (vim visual line)", .arguments = &.{.integer} };
+
+    pub fn visual_line_buffer_end(_: *void, ctx: Ctx) Result {
+        try visual_line_to_count_line(ctx, .last);
+    }
+    pub const visual_line_buffer_end_meta: Meta = .{ .description = "Extend selection to last line (vim visual line)", .arguments = &.{.integer} };
 
     pub fn visual_par_begin(_: *void, ctx: Ctx) Result {
         try visual_move(ctx, Editor.move_cursor_to_prev_empty_line);
@@ -1367,9 +1406,86 @@ fn move_cursor_first_non_blank_op(root: Buffer.Root, cursor: *Cursor, metrics: B
     move_cursor_first_non_blank(root, cursor, metrics);
 }
 
-fn move_cursor_buffer_begin_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-    cursor.move_buffer_begin();
+const CountLineDefault = enum { first, last };
+
+fn last_line_vim(root: Buffer.Root, metrics: Buffer.Metrics) usize {
+    const last = root.lines() - 1;
+    if (last > 0 and (root.line_width(last, metrics) catch 0) == 0) return last - 1;
+    return last;
+}
+
+fn count_line(root: Buffer.Root, ctx: command.Context, default: CountLineDefault, metrics: Buffer.Metrics) usize {
+    const last = last_line_vim(root, metrics);
+    var line: usize = 0;
+    _ = ctx.args.match(.{tp.extract(&line)}) catch false;
+    if (line == 0) return switch (default) {
+        .first => 0,
+        .last => last,
+    };
+    return @min(line - 1, last);
+}
+
+fn move_cursor_to_count_line(root: Buffer.Root, cursor: *Cursor, ctx: command.Context, default: CountLineDefault, metrics: Buffer.Metrics) void {
+    cursor.row = count_line(root, ctx, default, metrics);
     move_cursor_first_non_blank(root, cursor, metrics);
+    cursor.target = cursor.col;
+}
+
+fn move_cursor_to_first_or_count_line(root: Buffer.Root, cursor: *Cursor, ctx: command.Context, metrics: Buffer.Metrics) error{Stop}!void {
+    move_cursor_to_count_line(root, cursor, ctx, .first, metrics);
+}
+
+fn move_cursor_to_last_or_count_line(root: Buffer.Root, cursor: *Cursor, ctx: command.Context, metrics: Buffer.Metrics) error{Stop}!void {
+    move_cursor_to_count_line(root, cursor, ctx, .last, metrics);
+}
+
+fn visual_line_to_count_line(ctx: command.Context, default: CountLineDefault) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    try ed.send_editor_jump_source();
+    const root = try ed.buf_root();
+    const row = count_line(root, ctx, default, ed.metrics);
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const sel = cursel.enable_selection(root, ed.metrics);
+        sel.end = .{ .row = row, .col = 0 };
+        if (row >= sel.begin.row) sel.end.move_end(root, ed.metrics);
+        cursel.cursor = sel.end;
+    };
+    ed.collapse_cursors();
+    ed.clamp(ctx.now);
+    try ed.send_editor_jump_destination();
+}
+
+fn lines_to_count_line(ctx: command.Context, default: CountLineDefault, op: enum { cut, copy }) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    ed.cancel_all_selections();
+    const root = try ed.buf_root();
+    const cursel = ed.get_primary();
+    var target = cursel.cursor;
+    move_cursor_to_count_line(root, &target, ctx, default, ed.metrics);
+    const start = if (target.right_of(cursel.cursor)) cursel.cursor else target;
+    cursel.selection = .{
+        .begin = .{ .row = @min(cursel.cursor.row, target.row), .col = 0 },
+        .end = .{ .row = @max(cursel.cursor.row, target.row), .col = 0 },
+    };
+    try select_lines_textobject(root, cursel, ed.metrics);
+    switch (op) {
+        .copy => {
+            try copy_selections(ed);
+            try tag_linewise();
+            collapse_to(cursel, start);
+        },
+        .cut => {
+            try cut_selections(ed, ctx);
+            try tag_linewise();
+            const root_ = try ed.buf_root();
+            cursel.cursor.row = @min(start.row, last_line_vim(root_, ed.metrics));
+            move_cursor_first_non_blank(root_, &cursel.cursor, ed.metrics);
+            cursel.cursor.target = cursel.cursor.col;
+        },
+    }
+    ed.clamp(ctx.now);
 }
 
 fn tag_linewise() error{OutOfMemory}!void {
