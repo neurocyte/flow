@@ -1021,7 +1021,7 @@ fn paste_vim(ctx: command.Context, placement: PastePlacement) command.Result {
                     .line_row = (if (same_line) before.?.line_row else cursel.cursor.row) + block_lines,
                 } else null;
             } else {
-                root = try insert_line_vim(ed, root, cursel, text, b.allocator);
+                root = try insert_chars_vim(ed, root, cursel, text, b.allocator, placement);
                 before = null;
             }
             idx = if (idx == 0) clipboard_entries.len - 1 else idx - 1;
@@ -1243,6 +1243,22 @@ fn cut_to(ctx: command.Context, move: Editor.cursor_operator_const) command.Resu
     const root = try ed.cut_to(move, b.root);
     try ed.update_buf(root, ctx.now);
     ed.clamp(ctx.now);
+}
+
+fn insert_chars_vim(ed: *Editor, root: Buffer.Root, cursel: *CurSel, text: []const u8, allocator: Allocator, placement: PastePlacement) !Buffer.Root {
+    const root_del = if (cursel.selection) |_| try ed.delete_selection(root, cursel, allocator) else root;
+    const cursor = &cursel.cursor;
+    const line_width = root_del.line_width(cursor.row, ed.metrics) catch 0;
+    if (placement == .after and cursor.col < line_width) try cursor.move_right(root_del, ed.metrics);
+    const start = cursor.*;
+    const root_ = try insert_line_vim(ed, root_del, cursel, text, allocator);
+    if (std.mem.indexOfScalar(u8, text, '\n') == null and text.len > 0) {
+        const new_line_width = root_.line_width(start.row, ed.metrics) catch 0;
+        try cursor.move_to(root_, start.row, start.col + (new_line_width - line_width), ed.metrics);
+        cursor.move_left(root_, ed.metrics) catch {};
+    } else cursor.* = start;
+    cursor.target = cursor.col;
+    return root_;
 }
 
 fn insert_line_vim(ed: *Editor, root: Buffer.Root, cursel: *CurSel, s: []const u8, allocator: Allocator) !Buffer.Root {
