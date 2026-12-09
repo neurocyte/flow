@@ -3108,7 +3108,7 @@ pub const Editor = struct {
         try self.send_editor_cursel_msg("jump_source", self.get_primary());
     }
 
-    fn send_editor_jump_destination(self: *Self) !void {
+    pub fn send_editor_jump_destination(self: *Self) !void {
         try self.send_editor_cursel_msg("jump_destination", self.get_primary());
     }
 
@@ -3430,7 +3430,7 @@ pub const Editor = struct {
         }
     }
 
-    fn collapse_cursors(self: *Self) void {
+    pub fn collapse_cursors(self: *Self) void {
         const frame = tracy.initZone(@src(), .{ .name = "collapse cursors" });
         defer frame.deinit();
         var old = self.cursels;
@@ -4038,7 +4038,7 @@ pub const Editor = struct {
 
     const cursor_predicate = *const fn (root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) bool;
     pub const cursor_operator_const = *const fn (root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void;
-    const cursor_operator_const_arg = *const fn (root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void;
+    pub const cursor_operator_const_arg = *const fn (root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void;
     pub const cursel_operator_mut_once_arg = *const fn (root: Buffer.Root, cursel: *CurSel, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void;
     const cursor_view_operator_const = *const fn (root: Buffer.Root, cursor: *Cursor, view: *const View, metrics: Buffer.Metrics) error{Stop}!void;
     const cursel_operator_const = *const fn (root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) error{Stop}!void;
@@ -4273,7 +4273,7 @@ pub const Editor = struct {
         };
     }
 
-    fn move_cursor_up_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
+    pub fn move_cursor_up_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
         try cursor.move_up(root, metrics);
         if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
     }
@@ -4284,16 +4284,16 @@ pub const Editor = struct {
         };
     }
 
-    fn move_cursor_down_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
+    pub fn move_cursor_down_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
         try cursor.move_down(root, metrics);
         if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
     }
 
-    fn move_cursor_buffer_begin(_: Buffer.Root, cursor: *Cursor, _: Buffer.Metrics) !void {
+    pub fn move_cursor_buffer_begin(_: Buffer.Root, cursor: *Cursor, _: Buffer.Metrics) !void {
         cursor.move_buffer_begin();
     }
 
-    fn move_cursor_buffer_end(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
+    pub fn move_cursor_buffer_end(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
         cursor.move_buffer_end(root, metrics);
     }
 
@@ -5231,11 +5231,11 @@ pub const Editor = struct {
     }
     pub const move_right_meta: Meta = .{ .description = "Move cursor right", .arguments = &.{.integer} };
 
-    fn move_cursor_left_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    pub fn move_cursor_left_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
         move_cursor_left_unless(root, cursor, is_eol_left, metrics);
     }
 
-    fn move_cursor_right_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    pub fn move_cursor_right_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
         move_cursor_right_unless(root, cursor, is_eol_right_vim, metrics);
     }
 
@@ -5397,7 +5397,7 @@ pub const Editor = struct {
         try cursor.move_to(root, line -| 1, cursor.col, metrics);
     }
 
-    fn move_cursor_to_char_left(root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void {
+    pub fn move_cursor_to_char_left(root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void {
         var egc: []const u8 = undefined;
         if (!(ctx.args.match(.{tp.extract(&egc)}) catch return error.Stop))
             return error.Stop;
@@ -5427,7 +5427,7 @@ pub const Editor = struct {
         }
     }
 
-    fn move_cursor_till_char_left(root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void {
+    pub fn move_cursor_till_char_left(root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void {
         var egc: []const u8 = undefined;
         if (!(ctx.args.match(.{tp.extract(&egc)}) catch return error.Stop))
             return error.Stop;
@@ -6518,7 +6518,7 @@ pub const Editor = struct {
     }
     pub const move_buffer_end_meta: Meta = .{ .description = "Move cursor to end of file" };
 
-    fn move_cursor_to_next_empty_line(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
+    pub fn move_cursor_to_next_empty_line(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
         var seen_popd = false;
         while (true) {
             const line_width = root.line_width(cursor.row, metrics) catch return;
@@ -6535,7 +6535,7 @@ pub const Editor = struct {
         }
     }
 
-    fn move_cursor_to_prev_empty_line(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
+    pub fn move_cursor_to_prev_empty_line(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
         var seen_popd = false;
         while (true) {
             const line_width = root.line_width(cursor.row, metrics) catch return;

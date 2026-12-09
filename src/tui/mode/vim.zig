@@ -8,6 +8,7 @@ const tui = @import("../tui.zig");
 
 const Buffer = @import("Buffer");
 const Cursor = Buffer.Cursor;
+const Selection = Buffer.Selection;
 const CurSel = @import("../editor.zig").CurSel;
 const Editor = @import("../editor.zig").Editor;
 const bracket_search_radius = @import("../editor.zig").bracket_search_radius;
@@ -162,6 +163,141 @@ const cmds_ = struct {
     }
     pub const copy_internal_vim_meta: Meta = .{ .description = "Copy selection to internal clipboard (vim)" };
 
+    pub fn visual_enable_selection(_: *void, _: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const root = ed.buf_root() catch return;
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            const range = visual_range_of(root, cursel, ed.metrics);
+            visual_set_range(root, cursel, range.anchor, range.head, ed.metrics);
+        };
+    }
+    pub const visual_enable_selection_meta: Meta = .{ .description = "Select the character under the cursor (vim visual)" };
+
+    pub fn visual_cancel(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        try ed.cancel(ctx);
+        const root = ed.buf_root() catch return;
+        const cursor = &ed.get_primary().cursor;
+        var line_end = cursor.*;
+        line_end.move_end(root, ed.metrics);
+        if (cursor.col > 0 and cursor.col == line_end.col) cursor.move_left(root, ed.metrics) catch {};
+        ed.clamp(ctx.now);
+    }
+    pub const visual_cancel_meta: Meta = .{ .description = "Cancel the selection (vim visual)" };
+
+    pub fn visual_left(_: *void, ctx: Ctx) Result {
+        try visual_move(ctx, Editor.move_cursor_left_vim);
+    }
+    pub const visual_left_meta: Meta = .{ .description = "Extend selection left (vim visual)", .arguments = &.{.integer} };
+
+    pub fn visual_right(_: *void, ctx: Ctx) Result {
+        try visual_move(ctx, Editor.move_cursor_right_vim);
+    }
+    pub const visual_right_meta: Meta = .{ .description = "Extend selection right (vim visual)", .arguments = &.{.integer} };
+
+    pub fn visual_up(_: *void, ctx: Ctx) Result {
+        try visual_move(ctx, Editor.move_cursor_up_vim);
+    }
+    pub const visual_up_meta: Meta = .{ .description = "Extend selection up (vim visual)", .arguments = &.{.integer} };
+
+    pub fn visual_down(_: *void, ctx: Ctx) Result {
+        try visual_move(ctx, Editor.move_cursor_down_vim);
+    }
+    pub const visual_down_meta: Meta = .{ .description = "Extend selection down (vim visual)", .arguments = &.{.integer} };
+
+    pub fn visual_word_right(_: *void, ctx: Ctx) Result {
+        try visual_move(ctx, Editor.move_cursor_word_right_vim);
+    }
+    pub const visual_word_right_meta: Meta = .{ .description = "Extend selection right by word (vim visual)", .arguments = &.{.integer} };
+
+    pub fn visual_word_right_end(_: *void, ctx: Ctx) Result {
+        try visual_move(ctx, Editor.move_cursor_word_right_end_vim);
+    }
+    pub const visual_word_right_end_meta: Meta = .{ .description = "Extend selection right to end of word (vim visual)", .arguments = &.{.integer} };
+
+    pub fn visual_word_left(_: *void, ctx: Ctx) Result {
+        try visual_move(ctx, Editor.move_cursor_word_left_vim);
+    }
+    pub const visual_word_left_meta: Meta = .{ .description = "Extend selection left by word (vim visual)", .arguments = &.{.integer} };
+
+    pub fn visual_long_word_right(_: *void, ctx: Ctx) Result {
+        try visual_move(ctx, Editor.move_cursor_word_right);
+    }
+    pub const visual_long_word_right_meta: Meta = .{ .description = "Extend selection right by WORD (vim visual)", .arguments = &.{.integer} };
+
+    pub fn visual_long_word_left(_: *void, ctx: Ctx) Result {
+        try visual_move(ctx, Editor.move_cursor_word_left);
+    }
+    pub const visual_long_word_left_meta: Meta = .{ .description = "Extend selection left by WORD (vim visual)", .arguments = &.{.integer} };
+
+    pub fn visual_begin_or_add_integer_argument_zero(_: *void, ctx: Ctx) Result {
+        return if (@import("keybind").current_integer_argument()) |_|
+            command.executeName("add_integer_argument_digit", .fmt(.{0}))
+        else
+            visual_move(ctx, Editor.move_cursor_begin);
+    }
+    pub const visual_begin_or_add_integer_argument_zero_meta: Meta = .{ .description = "Extend selection to beginning of line (vim visual)" };
+
+    pub fn visual_first_non_blank(_: *void, ctx: Ctx) Result {
+        try visual_move(ctx, move_cursor_first_non_blank_op);
+    }
+    pub const visual_first_non_blank_meta: Meta = .{ .description = "Extend selection to first non-blank character (vim visual)" };
+
+    pub fn visual_end(_: *void, ctx: Ctx) Result {
+        try visual_move(ctx, Editor.move_cursor_end);
+    }
+    pub const visual_end_meta: Meta = .{ .description = "Extend selection to end of line (vim visual)" };
+
+    pub fn visual_buffer_begin(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        try ed.send_editor_jump_source();
+        try visual_move(ctx, move_cursor_buffer_begin_vim);
+        try ed.send_editor_jump_destination();
+    }
+    pub const visual_buffer_begin_meta: Meta = .{ .description = "Extend selection to first line (vim visual)" };
+
+    pub fn visual_buffer_end(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        try ed.send_editor_jump_source();
+        try visual_move(ctx, Editor.move_cursor_buffer_end);
+        try ed.send_editor_jump_destination();
+    }
+    pub const visual_buffer_end_meta: Meta = .{ .description = "Extend selection to end of buffer (vim visual)" };
+
+    pub fn visual_par_begin(_: *void, ctx: Ctx) Result {
+        try visual_move(ctx, Editor.move_cursor_to_prev_empty_line);
+    }
+    pub const visual_par_begin_meta: Meta = .{ .description = "Extend selection to beginning of paragraph (vim visual)", .arguments = &.{.integer} };
+
+    pub fn visual_par_end(_: *void, ctx: Ctx) Result {
+        try visual_move(ctx, Editor.move_cursor_to_next_empty_line);
+    }
+    pub const visual_par_end_meta: Meta = .{ .description = "Extend selection to end of paragraph (vim visual)", .arguments = &.{.integer} };
+
+    pub fn visual_to_char_left(_: *void, ctx: Ctx) Result {
+        try visual_move_arg(ctx, Editor.move_cursor_to_char_left);
+    }
+    pub const visual_to_char_left_meta: Meta = .{ .arguments = &.{.integer} };
+
+    pub fn visual_till_char_left(_: *void, ctx: Ctx) Result {
+        try visual_move_arg(ctx, Editor.move_cursor_till_char_left);
+    }
+    pub const visual_till_char_left_meta: Meta = .{ .arguments = &.{.integer} };
+
+    pub fn visual_to_char_right(_: *void, ctx: Ctx) Result {
+        try visual_move_arg(ctx, Editor.move_cursor_to_char_right);
+    }
+    pub const visual_to_char_right_meta: Meta = .{ .arguments = &.{.integer} };
+
+    pub fn visual_till_char_right(_: *void, ctx: Ctx) Result {
+        try visual_move_arg(ctx, Editor.move_cursor_till_char_right);
+    }
+    pub const visual_till_char_right_meta: Meta = .{ .arguments = &.{.integer} };
+
     pub fn copy_lines_internal_vim(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
@@ -251,6 +387,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_word_textobject, ed.metrics);
+        visual_cursor_to_head(ed, root);
     }
     pub const select_inside_word_meta: Meta = .{ .description = "Select inside word" };
 
@@ -260,6 +397,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_word_textobject, ed.metrics);
+        visual_cursor_to_head(ed, root);
     }
     pub const select_around_word_meta: Meta = .{ .description = "Select around word" };
 
@@ -269,6 +407,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_parentheses_textobject, ed.metrics);
+        visual_cursor_to_head(ed, root);
     }
     pub const select_inside_parentheses_meta: Meta = .{ .description = "Select inside ()" };
 
@@ -278,6 +417,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_parentheses_textobject, ed.metrics);
+        visual_cursor_to_head(ed, root);
     }
     pub const select_around_parentheses_meta: Meta = .{ .description = "Select around ()" };
 
@@ -287,6 +427,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_square_brackets_textobject, ed.metrics);
+        visual_cursor_to_head(ed, root);
     }
     pub const select_inside_square_brackets_meta: Meta = .{ .description = "Select inside []" };
 
@@ -296,6 +437,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_square_brackets_textobject, ed.metrics);
+        visual_cursor_to_head(ed, root);
     }
     pub const select_around_square_brackets_meta: Meta = .{ .description = "Select around []" };
 
@@ -305,6 +447,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_angle_brackets_textobject, ed.metrics);
+        visual_cursor_to_head(ed, root);
     }
     pub const select_inside_angle_brackets_meta: Meta = .{ .description = "Select inside <>" };
 
@@ -314,6 +457,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_angle_brackets_textobject, ed.metrics);
+        visual_cursor_to_head(ed, root);
     }
     pub const select_around_angle_brackets_meta: Meta = .{ .description = "Select around <>" };
 
@@ -323,6 +467,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_braces_textobject, ed.metrics);
+        visual_cursor_to_head(ed, root);
     }
     pub const select_inside_braces_meta: Meta = .{ .description = "Select inside {}" };
 
@@ -332,6 +477,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_braces_textobject, ed.metrics);
+        visual_cursor_to_head(ed, root);
     }
     pub const select_around_braces_meta: Meta = .{ .description = "Select around {}" };
 
@@ -341,6 +487,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_single_quotes_textobject, ed.metrics);
+        visual_cursor_to_head(ed, root);
     }
     pub const select_inside_single_quotes_meta: Meta = .{ .description = "Select inside ''" };
 
@@ -350,6 +497,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_single_quotes_textobject, ed.metrics);
+        visual_cursor_to_head(ed, root);
     }
     pub const select_around_single_quotes_meta: Meta = .{ .description = "Select around ''" };
 
@@ -359,6 +507,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_double_quotes_textobject, ed.metrics);
+        visual_cursor_to_head(ed, root);
     }
     pub const select_inside_double_quotes_meta: Meta = .{ .description = "Select inside \"\"" };
 
@@ -368,6 +517,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_double_quotes_textobject, ed.metrics);
+        visual_cursor_to_head(ed, root);
     }
     pub const select_around_double_quotes_meta: Meta = .{ .description = "Select around \"\"" };
 
@@ -377,6 +527,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_backticks_textobject, ed.metrics);
+        visual_cursor_to_head(ed, root);
     }
     pub const select_inside_backticks_meta: Meta = .{ .description = "Select inside ``" };
 
@@ -386,6 +537,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_backticks_textobject, ed.metrics);
+        visual_cursor_to_head(ed, root);
     }
     pub const select_around_backticks_meta: Meta = .{ .description = "Select around ``" };
 
@@ -895,6 +1047,74 @@ fn copy_selections(ed: *Editor) command.Result {
     clipboard.start_group();
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| if (cursel.selection) |sel|
         clipboard.add_chunk(try Editor.copy_selection(root, sel, clipboard.allocator, ed.metrics));
+}
+
+const VisualRange = struct { anchor: Cursor, head: Cursor };
+
+fn visual_range_of(root: Buffer.Root, cursel: *const CurSel, metrics: Buffer.Metrics) VisualRange {
+    const sel = cursel.selection orelse return .{ .anchor = cursel.cursor, .head = cursel.cursor };
+    if (sel.empty()) return .{ .anchor = sel.begin, .head = sel.begin };
+    var range: VisualRange = .{ .anchor = sel.begin, .head = sel.end };
+    if (sel.is_reversed())
+        range.anchor.move_left(root, metrics) catch {}
+    else
+        range.head.move_left(root, metrics) catch {};
+    range.head.target = cursel.cursor.target;
+    return range;
+}
+
+fn visual_set_range(root: Buffer.Root, cursel: *CurSel, anchor: Cursor, head: Cursor, metrics: Buffer.Metrics) void {
+    var sel: Selection = .{ .begin = anchor, .end = head };
+    if (anchor.right_of(head))
+        sel.begin.move_right(root, metrics) catch {}
+    else
+        sel.end.move_right(root, metrics) catch {};
+    cursel.selection = sel;
+    cursel.cursor = head;
+}
+
+fn visual_cursor_to_head(ed: *Editor, root: Buffer.Root) void {
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
+        if (cursel.selection != null) {
+            cursel.cursor = visual_range_of(root, cursel, ed.metrics).head;
+        };
+}
+
+fn visual_move(ctx: command.Context, move: Editor.cursor_operator_const) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    var repeat: usize = 1;
+    _ = ctx.args.match(.{tp.extract(&repeat)}) catch false;
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        var range = visual_range_of(root, cursel, ed.metrics);
+        for (0..repeat) |_| move(root, &range.head, ed.metrics) catch break;
+        visual_set_range(root, cursel, range.anchor, range.head, ed.metrics);
+    };
+    ed.collapse_cursors();
+    ed.clamp(ctx.now);
+}
+
+fn visual_move_arg(ctx: command.Context, move: Editor.cursor_operator_const_arg) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        var range = visual_range_of(root, cursel, ed.metrics);
+        move(root, &range.head, ctx, ed.metrics) catch {};
+        visual_set_range(root, cursel, range.anchor, range.head, ed.metrics);
+    };
+    ed.collapse_cursors();
+    ed.clamp(ctx.now);
+}
+
+fn move_cursor_first_non_blank_op(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    move_cursor_first_non_blank(root, cursor, metrics);
+}
+
+fn move_cursor_buffer_begin_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    cursor.move_buffer_begin();
+    move_cursor_first_non_blank(root, cursor, metrics);
 }
 
 fn tag_linewise() error{OutOfMemory}!void {
