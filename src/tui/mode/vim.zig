@@ -741,15 +741,25 @@ fn paste_vim(ctx: command.Context, placement: PastePlacement) command.Result {
     var bytes: usize = 0;
     var cursel_idx = ed.cursels.items.len - 1;
     var idx = clipboard_entries.len - 1;
+    var before: ?struct { block_row: usize, line_row: usize } = null;
     while (true) {
         const cursel_ = &ed.cursels.items[cursel_idx];
         if (cursel_.*) |*cursel| {
             const entry = clipboard_entries[idx];
             const text = entry.text;
-            root = if (entry.match_meta(linewise))
-                try insert_lines(ed, root, cursel, text, b.allocator, placement)
-            else
-                try ed.insert_line_vim(root, cursel, text, b.allocator);
+            if (entry.match_meta(linewise)) {
+                const same_line = if (before) |prev| cursel.cursor.row == prev.line_row else false;
+                if (placement == .before and same_line) cursel.cursor.row = before.?.block_row;
+                root = try insert_lines(ed, root, cursel, text, b.allocator, placement);
+                const block_lines = std.mem.count(u8, text, "\n") + @intFromBool(!ends_with_newline(text));
+                before = if (placement == .before) .{
+                    .block_row = cursel.cursor.row,
+                    .line_row = (if (same_line) before.?.line_row else cursel.cursor.row) + block_lines,
+                } else null;
+            } else {
+                root = try ed.insert_line_vim(root, cursel, text, b.allocator);
+                before = null;
+            }
             idx = if (idx == 0) clipboard_entries.len - 1 else idx - 1;
             bytes += text.len;
         }
