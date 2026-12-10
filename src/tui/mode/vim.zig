@@ -194,6 +194,26 @@ const cmds_ = struct {
     }
     pub const move_scroll_half_page_down_vim_meta: Meta = .{ .description = "Move and scroll half a page down (vim)" };
 
+    pub fn visual_scroll_half_page_up(_: *void, ctx: Ctx) Result {
+        try visual_scroll(ctx, visual_cursor_half_page_up);
+    }
+    pub const visual_scroll_half_page_up_meta: Meta = .{ .description = "Extend selection and scroll half a page up (vim visual)" };
+
+    pub fn visual_scroll_half_page_down(_: *void, ctx: Ctx) Result {
+        try visual_scroll(ctx, visual_cursor_half_page_down);
+    }
+    pub const visual_scroll_half_page_down_meta: Meta = .{ .description = "Extend selection and scroll half a page down (vim visual)" };
+
+    pub fn visual_scroll_page_up(_: *void, ctx: Ctx) Result {
+        try visual_scroll(ctx, visual_cursor_page_up);
+    }
+    pub const visual_scroll_page_up_meta: Meta = .{ .description = "Extend selection and scroll a page up (vim visual)" };
+
+    pub fn visual_scroll_page_down(_: *void, ctx: Ctx) Result {
+        try visual_scroll(ctx, visual_cursor_page_down);
+    }
+    pub const visual_scroll_page_down_meta: Meta = .{ .description = "Extend selection and scroll a page down (vim visual)" };
+
     pub fn goto_line_vim(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
@@ -1401,28 +1421,80 @@ fn move_cursor_down_visual(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.M
 fn move_scroll_half_page(ctx: command.Context, direction: enum { up, down }) command.Result {
     const mv = tui.mainview() orelse return;
     const ed = mv.get_active_editor() orelse return;
-    const cursor = ed.screen_cursor(&ed.get_primary().cursor) orelse return switch (direction) {
-        .up => ed.move_half_page_up(ctx),
-        .down => ed.move_half_page_down(ctx),
-    };
+    const screen_cursor = ed.screen_cursor(&ed.get_primary().cursor);
     const root = try ed.buf_root();
     const move: Editor.cursor_view_operator_const = switch (direction) {
         .up => move_cursor_half_page_up_vim,
         .down => move_cursor_half_page_down_vim,
     };
     ed.with_cursors_and_view_const(root, move, &ed.view) catch {};
-    const new_cursor_row = ed.get_primary().cursor.row;
-    ed.update_scroll_dest_abs(if (cursor.row > new_cursor_row) 0 else new_cursor_row - cursor.row, ctx.now);
+    if (screen_cursor) |cursor| {
+        const new_cursor_row = ed.get_primary().cursor.row;
+        ed.update_scroll_dest_abs(if (cursor.row > new_cursor_row) 0 else new_cursor_row - cursor.row, ctx.now);
+    } else ed.clamp(ctx.now);
 }
 
 fn move_cursor_half_page_up_vim(root: Buffer.Root, cursor: *Cursor, view: *const Buffer.View, metrics: Buffer.Metrics) error{Stop}!void {
+    if (cursor.row == 0) return error.Stop;
     cursor.move_half_page_up(root, view, metrics);
-    if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
+    move_cursor_to_line_start_vim(root, cursor, metrics);
 }
 
 fn move_cursor_half_page_down_vim(root: Buffer.Root, cursor: *Cursor, view: *const Buffer.View, metrics: Buffer.Metrics) error{Stop}!void {
+    if (cursor.row >= last_line_vim(root, metrics)) return error.Stop;
     cursor.move_half_page_down(root, view, metrics);
-    if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
+    move_cursor_to_line_start_vim(root, cursor, metrics);
+}
+
+fn move_cursor_to_line_start_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) void {
+    cursor.row = @min(cursor.row, last_line_vim(root, metrics));
+    move_cursor_first_non_blank(root, cursor, metrics);
+    cursor.target = cursor.col;
+}
+
+fn visual_scroll(ctx: command.Context, move: Editor.cursor_view_operator_const) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    const screen_cursor = ed.screen_cursor(&ed.get_primary().cursor);
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const line = is_visual_line(cursel);
+        var range = if (line) visual_line_range_of(cursel) else visual_range_of(root, cursel, ed.metrics);
+        move(root, &range.head, &ed.view, ed.metrics) catch {};
+        if (line)
+            visual_line_set_range(root, cursel, range.anchor, range.head, ed.metrics)
+        else
+            visual_set_range(root, cursel, range.anchor, range.head, ed.metrics);
+    };
+    ed.collapse_cursors();
+    if (screen_cursor) |cursor| {
+        const new_cursor_row = ed.get_primary().cursor.row;
+        ed.update_scroll_dest_abs(if (cursor.row > new_cursor_row) 0 else new_cursor_row - cursor.row, ctx.now);
+    } else ed.clamp(ctx.now);
+}
+
+fn visual_cursor_half_page_up(root: Buffer.Root, cursor: *Cursor, view: *const Buffer.View, metrics: Buffer.Metrics) error{Stop}!void {
+    if (cursor.row == 0) return error.Stop;
+    cursor.move_half_page_up(root, view, metrics);
+    move_cursor_to_line_start_vim(root, cursor, metrics);
+}
+
+fn visual_cursor_half_page_down(root: Buffer.Root, cursor: *Cursor, view: *const Buffer.View, metrics: Buffer.Metrics) error{Stop}!void {
+    if (cursor.row >= last_line_vim(root, metrics)) return error.Stop;
+    cursor.move_half_page_down(root, view, metrics);
+    move_cursor_to_line_start_vim(root, cursor, metrics);
+}
+
+fn visual_cursor_page_up(root: Buffer.Root, cursor: *Cursor, view: *const Buffer.View, metrics: Buffer.Metrics) error{Stop}!void {
+    if (cursor.row == 0) return error.Stop;
+    cursor.move_page_up(root, view, metrics);
+    move_cursor_to_line_start_vim(root, cursor, metrics);
+}
+
+fn visual_cursor_page_down(root: Buffer.Root, cursor: *Cursor, view: *const Buffer.View, metrics: Buffer.Metrics) error{Stop}!void {
+    if (cursor.row >= last_line_vim(root, metrics)) return error.Stop;
+    cursor.move_page_down(root, view, metrics);
+    move_cursor_to_line_start_vim(root, cursor, metrics);
 }
 
 const CutRange = struct { sel: Selection, linewise: bool = false };
