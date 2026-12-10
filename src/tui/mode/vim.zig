@@ -3335,17 +3335,21 @@ fn tag_linewise() error{OutOfMemory}!void {
 fn insert_lines(ed: *Editor, root: Buffer.Root, cursel: *CurSel, text: []const u8, allocator: Allocator, placement: PastePlacement) !Buffer.Root {
     var root_ = if (cursel.selection) |_| try ed.delete_selection(root, cursel, allocator) else root;
     const cursor = &cursel.cursor;
+    const keep_eol = root_.length() == 0;
     switch (placement) {
         .before => {
             cursor.move_begin();
-            const lines = try std.mem.concat(ed.allocator, u8, &.{ text, if (ends_with_newline(text)) "" else "\n" });
+            const lines = try std.mem.concat(ed.allocator, u8, &.{ text, if (ends_with_newline(text)) "" else "\n", if (keep_eol) "\n" else "" });
             defer ed.allocator.free(lines);
             root_ = try insert_line_vim(ed, root_, cursel, lines, allocator);
         },
         .after => {
             // insert at the end of the current line so this also works on a last line without a newline
             cursor.move_end(root_, ed.metrics);
-            const lines = try std.mem.concat(ed.allocator, u8, &.{ "\n", if (ends_with_newline(text)) text[0 .. text.len - 1] else text });
+            const lines = if (keep_eol)
+                try std.mem.concat(ed.allocator, u8, &.{ "\n", text, if (ends_with_newline(text)) "" else "\n" })
+            else
+                try std.mem.concat(ed.allocator, u8, &.{ "\n", if (ends_with_newline(text)) text[0 .. text.len - 1] else text });
             defer ed.allocator.free(lines);
             root_ = try insert_line_vim(ed, root_, cursel, lines, allocator);
             cursor.row += 1;
