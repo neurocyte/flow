@@ -955,7 +955,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_word_textobject, ed.metrics);
-        try copy_selections(ed);
+        try copy_selections_to_start(ed);
     }
     pub const copy_inside_word_meta: Meta = .{ .description = "Copy inside word" };
 
@@ -965,7 +965,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_word_textobject, ed.metrics);
-        try copy_selections(ed);
+        try copy_selections_to_start(ed);
     }
     pub const copy_around_word_meta: Meta = .{ .description = "Copy around word" };
 
@@ -975,7 +975,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_parentheses_textobject, ed.metrics);
-        try copy_selections(ed);
+        try copy_selections_to_start(ed);
     }
     pub const copy_inside_parentheses_meta: Meta = .{ .description = "Copy inside ()" };
 
@@ -985,7 +985,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_parentheses_textobject, ed.metrics);
-        try copy_selections(ed);
+        try copy_selections_to_start(ed);
     }
     pub const copy_around_parentheses_meta: Meta = .{ .description = "Copy around ()" };
 
@@ -995,7 +995,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_square_brackets_textobject, ed.metrics);
-        try copy_selections(ed);
+        try copy_selections_to_start(ed);
     }
     pub const copy_inside_square_brackets_meta: Meta = .{ .description = "Copy inside []" };
 
@@ -1005,7 +1005,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_square_brackets_textobject, ed.metrics);
-        try copy_selections(ed);
+        try copy_selections_to_start(ed);
     }
     pub const copy_around_square_brackets_meta: Meta = .{ .description = "Copy around []" };
 
@@ -1015,7 +1015,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_angle_brackets_textobject, ed.metrics);
-        try copy_selections(ed);
+        try copy_selections_to_start(ed);
     }
     pub const copy_inside_angle_brackets_meta: Meta = .{ .description = "Copy inside <>" };
 
@@ -1025,7 +1025,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_angle_brackets_textobject, ed.metrics);
-        try copy_selections(ed);
+        try copy_selections_to_start(ed);
     }
     pub const copy_around_angle_brackets_meta: Meta = .{ .description = "Copy around <>" };
 
@@ -1035,7 +1035,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_braces_textobject, ed.metrics);
-        try copy_selections(ed);
+        try copy_selections_to_start(ed);
     }
     pub const copy_inside_braces_meta: Meta = .{ .description = "Copy inside {}" };
 
@@ -1045,7 +1045,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_braces_textobject, ed.metrics);
-        try copy_selections(ed);
+        try copy_selections_to_start(ed);
     }
     pub const copy_around_braces_meta: Meta = .{ .description = "Copy around {}" };
 
@@ -1055,7 +1055,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_single_quotes_textobject, ed.metrics);
-        try copy_selections(ed);
+        try copy_selections_to_start(ed);
     }
     pub const copy_inside_single_quotes_meta: Meta = .{ .description = "Copy inside ''" };
 
@@ -1065,7 +1065,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_single_quotes_textobject, ed.metrics);
-        try copy_selections(ed);
+        try copy_selections_to_start(ed);
     }
     pub const copy_around_single_quotes_meta: Meta = .{ .description = "Copy around ''" };
 
@@ -1075,7 +1075,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_double_quotes_textobject, ed.metrics);
-        try copy_selections(ed);
+        try copy_selections_to_start(ed);
     }
     pub const copy_inside_double_quotes_meta: Meta = .{ .description = "Copy inside \"\"" };
 
@@ -1085,7 +1085,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_double_quotes_textobject, ed.metrics);
-        try copy_selections(ed);
+        try copy_selections_to_start(ed);
     }
     pub const copy_around_double_quotes_meta: Meta = .{ .description = "Copy around \"\"" };
 
@@ -1095,7 +1095,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_inside_backticks_textobject, ed.metrics);
-        try copy_selections(ed);
+        try copy_selections_to_start(ed);
     }
     pub const copy_inside_backticks_meta: Meta = .{ .description = "Copy inside ``" };
 
@@ -1105,7 +1105,7 @@ const cmds_ = struct {
         const root = ed.buf_root() catch return;
 
         try ed.with_cursels_const(root, select_around_backticks_textobject, ed.metrics);
-        try copy_selections(ed);
+        try copy_selections_to_start(ed);
     }
     pub const copy_around_backticks_meta: Meta = .{ .description = "Copy around ``" };
 };
@@ -1287,6 +1287,15 @@ fn cut_selections(ed: *Editor, ctx: command.Context) command.Result {
     };
     try ed.update_buf(root, ctx.now);
     ed.clamp(ctx.now);
+}
+
+fn copy_selections_to_start(ed: *Editor) command.Result {
+    try copy_selections(ed);
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| if (cursel.selection) |sel| {
+        var begin = sel;
+        begin.normalize();
+        collapse_to(cursel, begin.begin);
+    };
 }
 
 fn copy_selections(ed: *Editor) command.Result {
