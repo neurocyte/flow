@@ -693,8 +693,12 @@ const cmds_ = struct {
         try select_lines_count(ed, root, ctx);
         try copy_selections(ed);
         try tag_linewise();
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            cursel.selection = null;
+        };
+        ed.clamp(ctx.now);
     }
-    pub const copy_lines_internal_vim_meta: Meta = .{ .description = "Copy selected lines to internal clipboard (vim)", .arguments = &.{.integer} };
+    pub const copy_lines_internal_vim_meta: Meta = .{ .description = "Copy [count] lines to internal clipboard, and keep the cursors (vim)", .arguments = &.{.integer} };
 
     pub fn cut_lines_internal_vim(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
