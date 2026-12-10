@@ -1696,6 +1696,10 @@ pub fn clear_integer_argument() void {
     integer_argument = null;
 }
 
+pub fn set_integer_argument(value: ?usize) void {
+    integer_argument = value;
+}
+
 const expectEqual = std.testing.expectEqual;
 
 const parse_test_cases = .{

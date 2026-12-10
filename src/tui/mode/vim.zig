@@ -1287,6 +1287,29 @@ const cmds_ = struct {
     }
     pub const copy_around_backticks_meta: Meta = .{ .description = "Copy around ``" };
 
+    pub fn operator_count_vim(_: *void, ctx: Ctx) Result {
+        var mode: []const u8 = undefined;
+        var digit: usize = 0;
+        if (!try ctx.args.match(.{ tp.extract(&mode), tp.extract(&digit) }))
+            return error.InvalidOperatorCountArgument;
+        operator_count = .{ .before = take_count() orelse 1, .after = digit };
+        try cmd("enter_mode", command.fmt(.{mode}));
+    }
+    pub const operator_count_vim_meta: Meta = .{ .description = "Start a count after an operator (vim)", .arguments = &.{ .string, .integer } };
+
+    pub fn operator_count_digit_vim(_: *void, ctx: Ctx) Result {
+        var digit: usize = 0;
+        if (!try ctx.args.match(.{tp.extract(&digit)})) return error.InvalidOperatorCountArgument;
+        operator_count.after = operator_count.after *| 10 +| digit;
+    }
+    pub const operator_count_digit_vim_meta: Meta = .{ .arguments = &.{.integer} };
+
+    pub fn operator_count_apply_vim(_: *void, _: Ctx) Result {
+        @import("keybind").set_integer_argument(operator_count.before *| operator_count.after);
+        operator_count = .{};
+    }
+    pub const operator_count_apply_vim_meta: Meta = .{};
+
     pub fn operator_vim(_: *void, ctx: Ctx) Result {
         var op_name: []const u8 = undefined;
         var motion_name: []const u8 = undefined;
@@ -1657,6 +1680,8 @@ fn visual_replace_chars(ed: *Editor, ctx: command.Context, egc_: []const u8) com
     }
     ed.clamp(ctx.now);
 }
+
+var operator_count: struct { before: usize = 1, after: usize = 0 } = .{};
 
 fn take_count() ?usize {
     const keybind = @import("keybind");
