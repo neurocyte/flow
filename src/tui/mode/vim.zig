@@ -543,15 +543,25 @@ const cmds_ = struct {
         try select_lines_count(ed, root, ctx);
         try cut_selections(ed, ctx);
         try tag_linewise();
+        const root_ = ed.buf_root() catch return;
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            cursel.cursor.row = @min(cursel.cursor.row, last_line_vim(root_, ed.metrics));
+            move_cursor_first_non_blank(root_, &cursel.cursor, ed.metrics);
+            cursel.cursor.target = cursel.cursor.col;
+        };
+        ed.clamp(ctx.now);
     }
     pub const cut_lines_internal_vim_meta: Meta = .{ .description = "Cut selected lines to internal clipboard (vim)", .arguments = &.{.integer} };
 
     pub fn change_lines_internal_vim(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
+        const pause = !ed.pause_undo;
+        if (pause) try ed.pause_undo_history(ctx);
+        errdefer if (pause) ed.resume_undo_history(ctx) catch {};
         const b = try ed.buf_for_update();
         var root = b.root;
-        try ed.with_cursels_const(root, select_lines_textobject, ed.metrics);
+        try select_lines_count(ed, root, ctx);
 
         const clipboard = tui.clipboard();
         clipboard.start_group();
@@ -575,7 +585,19 @@ const cmds_ = struct {
         try ed.update_buf(root, ctx.now);
         ed.clamp(ctx.now);
     }
-    pub const change_lines_internal_vim_meta: Meta = .{ .description = "Cut selected lines to internal clipboard and keep an empty line (vim)" };
+    pub const change_lines_internal_vim_meta: Meta = .{ .description = "Cut selected lines to internal clipboard and keep an empty line (vim)", .arguments = &.{.integer} };
+
+    pub fn visual_cut_lines(_: *void, ctx: Ctx) Result {
+        try visual_selection_to_lines();
+        try cut_lines_internal_vim(undefined, ctx);
+    }
+    pub const visual_cut_lines_meta: Meta = .{ .description = "Cut the lines of the selection (vim visual)" };
+
+    pub fn visual_change_lines(_: *void, ctx: Ctx) Result {
+        try visual_selection_to_lines();
+        try change_lines_internal_vim(undefined, ctx);
+    }
+    pub const visual_change_lines_meta: Meta = .{ .description = "Change the lines of the selection (vim visual)" };
 
     pub fn paste_internal_vim_after(_: *void, ctx: Ctx) Result {
         try paste_vim(ctx, .after);
@@ -1720,6 +1742,19 @@ fn copy_lines_and_collapse(ctx: command.Context, mode: enum { visual, visual_lin
     };
     try tag_linewise();
     ed.clamp(ctx.now);
+}
+
+fn visual_selection_to_lines() command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| if (cursel.selection != null) {
+        const range = visual_range_of(root, cursel, ed.metrics);
+        cursel.selection = .{
+            .begin = .{ .row = @min(range.anchor.row, range.head.row), .col = 0 },
+            .end = .{ .row = @max(range.anchor.row, range.head.row), .col = 0 },
+        };
+    };
 }
 
 fn select_lines_count(ed: *Editor, root: Buffer.Root, ctx: command.Context) error{Stop}!void {
