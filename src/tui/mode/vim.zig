@@ -1308,7 +1308,121 @@ const cmds_ = struct {
         try repeat_char_motion(ctx, .reverse);
     }
     pub const repeat_char_motion_reverse_vim_meta: Meta = .{ .description = "Repeat the last f, t, F or T in the other direction (vim)", .arguments = &.{.string} };
+
+    pub fn replace_char_input_vim(_: *void, ctx: Ctx) Result {
+        var mode_name: []const u8 = undefined;
+        if (!try ctx.args.match(.{tp.extract(&mode_name)})) return error.InvalidReplaceCharArgument;
+        pending_replace = .{
+            .mode = std.meta.stringToEnum(ReplaceMode, mode_name) orelse return error.InvalidReplaceCharArgument,
+            .count = take_count() orelse 1,
+        };
+        try cmd("get_char_command", command.fmt(.{ "replace_char_vim", "🗘 replace" }));
+    }
+    pub const replace_char_input_vim_meta: Meta = .{ .description = "Replace characters with a character (vim)", .arguments = &.{.string} };
+
+    pub fn replace_char_vim(_: *void, ctx: Ctx) Result {
+        var egc_: []const u8 = undefined;
+        if (!try ctx.args.match(.{tp.extract(&egc_)})) return error.InvalidReplaceCharArgument;
+        var buf: [16]u8 = undefined;
+        const egc = buf[0..@min(egc_.len, buf.len)];
+        @memcpy(egc, egc_[0..egc.len]);
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        switch (pending_replace.mode) {
+            .normal => try replace_chars_vim(ed, ctx, egc, pending_replace.count),
+            .visual => {
+                try cmd("exit_mini_mode", .empty_from(ctx));
+                try visual_replace_chars(ed, ctx, egc);
+                try cmd("enter_mode", command.fmt(.{"normal"}));
+            },
+        }
+    }
+    pub const replace_char_vim_meta: Meta = .{ .arguments = &.{.string} };
 };
+
+const ReplaceMode = enum { normal, visual };
+var pending_replace: struct { mode: ReplaceMode, count: usize } = .{ .mode = .normal, .count = 1 };
+
+fn replace_chars_vim(ed: *Editor, ctx: command.Context, egc: []const u8, count: usize) command.Result {
+    const root_ = try ed.buf_root();
+    const ok = for (ed.cursels.items) |*cursel_| {
+        if (cursel_.*) |*cursel| if (replace_end(root_, cursel.cursor, count, ed.metrics)) |_| break true;
+    } else false;
+    if (!ok) return;
+    const line_break = std.mem.eql(u8, egc, "\n");
+    const text = if (line_break) try ed.allocator.dupe(u8, egc) else try repeat_text(ed.allocator, egc, count);
+    defer ed.allocator.free(text);
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        cursel.selection = null;
+        const end = replace_end(root, cursel.cursor, count, ed.metrics) orelse continue;
+        const start = cursel.cursor;
+        cursel.selection = .{ .begin = start, .end = end };
+        root = try insert_line_vim(ed, root, cursel, text, b.allocator);
+        cursel.selection = null;
+        cursel.cursor = if (line_break) .{ .row = start.row + 1, .col = 0 } else start;
+        if (!line_break) for (1..count) |_| cursel.cursor.move_right(root, ed.metrics) catch break;
+        cursel.cursor.target = cursel.cursor.col;
+    };
+    try ed.update_buf(root, ctx.now);
+    ed.clamp(ctx.now);
+}
+
+fn replace_end(root: Buffer.Root, cursor: Cursor, count: usize, metrics: Buffer.Metrics) ?Cursor {
+    const line_width = root.line_width(cursor.row, metrics) catch return null;
+    var end = cursor;
+    for (0..@max(count, 1)) |_| {
+        if (end.col >= line_width) return null;
+        end.move_right(root, metrics) catch return null;
+    }
+    return end;
+}
+
+fn repeat_text(allocator: Allocator, text: []const u8, count: usize) ![]u8 {
+    const result = try allocator.alloc(u8, text.len * @max(count, 1));
+    for (0..@max(count, 1)) |i| @memcpy(result[i * text.len ..][0..text.len], text);
+    return result;
+}
+
+fn visual_replace_chars(ed: *Editor, ctx: command.Context, egc_: []const u8) command.Result {
+    const egc = if (std.mem.eql(u8, egc_, "\n")) "\r" else egc_;
+    const root_ = try ed.buf_root();
+    const block_top_left = if (visual_block_range(ed)) |range| visual_block_top_left(root_, range, ed.metrics) else null;
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(ed.allocator);
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        var sel = cursel.selection orelse continue;
+        sel.normalize();
+        if (sel.empty()) {
+            cursel.selection = null;
+            continue;
+        }
+        text.clearRetainingCapacity();
+        var pos = sel.begin;
+        while (pos.row < sel.end.row or (pos.row == sel.end.row and pos.col < sel.end.col)) {
+            const line_width = root.line_width(pos.row, ed.metrics) catch break;
+            if (pos.col >= line_width) {
+                try text.append(ed.allocator, '\n');
+                pos = .{ .row = pos.row + 1, .col = 0 };
+                continue;
+            }
+            try text.appendSlice(ed.allocator, egc);
+            pos.move_right(root, ed.metrics) catch break;
+        }
+        cursel.selection = sel;
+        root = try insert_line_vim(ed, root, cursel, text.items, b.allocator);
+        collapse_to(cursel, sel.begin);
+    };
+    try ed.update_buf(root, ctx.now);
+    if (block_top_left) |top_left| {
+        ed.cancel_all_selections();
+        collapse_to(ed.get_primary(), top_left);
+    }
+    ed.clamp(ctx.now);
+}
 
 fn take_count() ?usize {
     const keybind = @import("keybind");
@@ -1745,7 +1859,13 @@ fn move_cursors(ctx: command.Context, move: Editor.cursor_operator_const) comman
     const mv = tui.mainview() orelse return;
     const ed = mv.get_active_editor() orelse return;
     const root = try ed.buf_root();
-    ed.with_cursors_const_repeat(root, move, ctx) catch {};
+    var repeat: usize = 1;
+    _ = ctx.args.match(.{tp.extract(&repeat)}) catch false;
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        cursel.disable_selection(root, ed.metrics);
+        for (0..@max(repeat, 1)) |_| move(root, &cursel.cursor, ed.metrics) catch break;
+    };
+    ed.collapse_cursors();
     ed.clamp(ctx.now);
 }
 

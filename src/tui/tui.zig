@@ -3205,6 +3205,11 @@ const cmds = struct {
     }
     pub const move_to_char_meta: Meta = .{ .description = "Move to character" };
 
+    pub fn get_char_command(self: *Self, ctx: Ctx) Result {
+        return enter_mini_mode(self, @import("mode/mini/char_command.zig"), ctx);
+    }
+    pub const get_char_command_meta: Meta = .{ .description = "Read a character and run a command with it", .arguments = &.{ .string, .string } };
+
     pub fn replace(self: *Self, ctx: Ctx) Result {
         return enter_mini_mode(self, @import("mode/mini/replace.zig"), ctx);
     }

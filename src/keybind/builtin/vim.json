@@ -109,6 +109,7 @@
             ["o", ["enter_mode", "insert"], ["smart_insert_line_after"]],
             ["O", ["enter_mode", "insert"], ["smart_insert_line_before"]],
 
+            ["r", "replace_char_input_vim", "normal"],
             ["x", "cut_forward_vim"],
             ["X", "cut_backward_vim"],
             ["s", ["change_forward_vim"], ["enter_mode", "insert"]],
@@ -411,6 +412,7 @@
             ["J", "join_next_line"],
             ["o", "visual_swap_ends"],
             ["O", "visual_swap_ends"],
+            ["r", "replace_char_input_vim", "visual"],
 
             ["p", ["paste_internal_vim_replace"], ["enter_mode", "normal"]],
             ["P", ["paste_internal_vim_replace_keep"], ["enter_mode", "normal"]],
@@ -454,6 +456,7 @@
             ["o", "visual_swap_ends"],
             ["O", "visual_swap_ends"],
             ["v", "enter_mode", "visual"],
+            ["r", "replace_char_input_vim", "visual"],
 
             ["h", "visual_left"],
             ["j", "visual_down"],
