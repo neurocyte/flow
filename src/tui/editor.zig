@@ -408,6 +408,7 @@ pub const Editor = struct {
 
     cursels: CurSel.List = .empty,
     cursels_saved: CurSel.List = .empty,
+    cursels_meta_arena: std.heap.ArenaAllocator,
     cursels_tabstops: std.ArrayList([]CurSel) = .empty,
     selection_mode: SelectMode = .char,
     selection_drag_initial: ?Selection = null,
@@ -1043,6 +1044,7 @@ pub const Editor = struct {
         const indent_size = if (indent_mode == .tabs) tab_width else tui.config().indent_size;
         self.* = Self{
             .allocator = allocator,
+            .cursels_meta_arena = .init(allocator),
             .plane = n,
             .indent_size = indent_size,
             .tab_width = tab_width,
@@ -1086,6 +1088,7 @@ pub const Editor = struct {
         self.cancel_all_tabstops();
         self.cursels.deinit(self.allocator);
         self.cursels_saved.deinit(self.allocator);
+        self.cursels_meta_arena.deinit();
         self.matches.deinit(self.allocator);
         if (self.last_find_query) |query| self.allocator.free(query);
         if (self.find_history) |*history| {
@@ -3446,7 +3449,13 @@ pub const Editor = struct {
         defer frame.deinit();
         var old = self.cursels;
         defer old.deinit(self.allocator);
+        var arena_old = self.cursels_meta_arena;
+        defer arena_old.deinit();
         self.cursels = CurSel.List.initCapacity(self.allocator, old.items.len) catch @panic("OOM collapse_cursors");
+        self.cursels_meta_arena = .init(self.allocator);
+        for (self.cursels_saved.items) |*cursel_| if (cursel_.*) |*cursel| {
+            cursel.meta = SmallRaw.from_raw(self.cursels_meta_arena.allocator(), cursel.meta.raw()) catch @panic("OOM collapse_cursors");
+        };
         if (old.items.len == 0) return; // nothing to collapse
         var a_idx = old.items.len - 1;
         while (a_idx > 0) : (a_idx -= 1) if (old.items[a_idx]) |*a| {
@@ -3471,7 +3480,9 @@ pub const Editor = struct {
             };
         };
         for (old.items) |*item_| if (item_.*) |*item| {
-            (self.cursels.addOne(self.allocator) catch @panic("OOM collapse_cursors")).* = item.*;
+            const cursel_ = self.cursels.addOne(self.allocator) catch @panic("OOM collapse_cursors");
+            cursel_.* = item.*;
+            if (cursel_.*) |*cursel| cursel.meta = SmallRaw.from_raw(self.cursels_meta_arena.allocator(), item.meta.raw()) catch @panic("OOM collect_cursels_meta");
         };
     }
 
@@ -3479,6 +3490,10 @@ pub const Editor = struct {
         for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
             cursel.meta = .empty;
         };
+    }
+
+    pub fn set_cursel_meta(self: *Self, cursel: *CurSel, value: anytype) error{OutOfMemory}!void {
+        cursel.meta = try SmallRaw.init(self.cursels_meta_arena.allocator(), value);
     }
 
     pub fn cancel_all_selections(self: *Self) void {

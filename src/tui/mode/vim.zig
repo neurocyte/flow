@@ -2070,7 +2070,7 @@ fn visual_block_cut_op(ctx: command.Context, op: ChangeOp, cut_range: VisualBloc
     }
     if (op == .change) {
         visual_block_sort(ed);
-        return visual_block_insert_mark(ed, .change, top_left.col);
+        return try visual_block_insert_mark(ed, .change, top_left.col);
     }
     var primary = ed.get_primary().*;
     primary.selection = null;
@@ -2119,7 +2119,7 @@ fn visual_block_insert_at(ctx: command.Context, side: enum { left, right }) comm
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
         cursel.cursor.target = cursel.cursor.col;
     };
-    visual_block_insert_mark(ed, switch (side) {
+    try visual_block_insert_mark(ed, switch (side) {
         .left => .insert,
         .right => .append,
     }, cols.left);
@@ -2128,11 +2128,10 @@ fn visual_block_insert_at(ctx: command.Context, side: enum { left, right }) comm
 
 const VisualBlockInsert = enum(u8) { insert, append, change };
 
-fn visual_block_insert_mark(ed: *Editor, kind: VisualBlockInsert, left: usize) void {
+fn visual_block_insert_mark(ed: *Editor, kind: VisualBlockInsert, left: usize) error{OutOfMemory}!void {
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
         const padded_from = visual_block_padded_from(cursel) orelse cursel.cursor.col;
-        cursel.set_meta_fixed(.{ "vbx", @backingInt(kind), cursel.cursor.row, cursel.cursor.col, left, padded_from });
-        return;
+        return ed.set_cursel_meta(cursel, .{ "vbx", @backingInt(kind), cursel.cursor.row, cursel.cursor.col, left, padded_from });
     };
 }
 
