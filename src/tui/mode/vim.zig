@@ -245,6 +245,11 @@ const cmds_ = struct {
     }
     pub const cut_forward_vim_meta: Meta = .{ .description = "Cut [count] characters under the cursor, not past the line end (vim)", .arguments = &.{.integer} };
 
+    pub fn change_forward_vim(_: *void, ctx: Ctx) Result {
+        try cut_count_range(ctx, char_right_range, .change);
+    }
+    pub const change_forward_vim_meta: Meta = .{ .description = "Cut [count] characters under the cursor for a change, not past the line end (vim)", .arguments = &.{.integer} };
+
     pub fn cut_backward_vim(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
@@ -1507,6 +1512,16 @@ fn word_left_range_op(root: Buffer.Root, cursor: Cursor, count: usize, op: Chang
     var begin = cursor;
     for (0..count) |_| bck_word_vim(root, &begin, .word, metrics) catch break;
     return exclusive_range_vim(root, begin, cursor, op, metrics);
+}
+
+fn char_right_range(root: Buffer.Root, cursor: Cursor, count: usize, metrics: Buffer.Metrics) ?CutRange {
+    const line_width = root.line_width(cursor.row, metrics) catch return null;
+    var end = cursor;
+    for (0..count) |_| {
+        if (end.col >= line_width) break;
+        end.move_right(root, metrics) catch break;
+    }
+    return .{ .sel = .{ .begin = cursor, .end = end } };
 }
 
 fn word_right_range(root: Buffer.Root, cursor: Cursor, count: usize, metrics: Buffer.Metrics) ?CutRange {
