@@ -3483,6 +3483,14 @@ fn select_around_word_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Bu
     return try select_word_textobject(root, cursel, metrics, .around);
 }
 
+fn is_punctuation_vim(c: []const u8) bool {
+    if (c.len == 0) return false;
+    return switch (c[0]) {
+        ' ', '\t', '\n', '\r' => false,
+        else => Editor.is_non_word_char(c),
+    };
+}
+
 fn select_word_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics, scope: enum { inside, around }) !void {
     var prev = cursel.cursor;
     var next = cursel.cursor;
@@ -3491,11 +3499,16 @@ fn select_word_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Me
         if (cursel.cursor.test_at(root, Editor.is_whitespace_or_eol, metrics)) {
             Editor.move_cursor_left_until(root, &prev, Editor.is_non_whitespace_at_cursor, metrics);
             Editor.move_cursor_right_until(root, &next, Editor.is_non_whitespace_at_cursor, metrics);
+            prev.move_right(root, metrics) catch {};
         } else {
-            Editor.move_cursor_left_until(root, &prev, Editor.is_whitespace_or_eol_at_cursor, metrics);
-            Editor.move_cursor_right_until(root, &next, Editor.is_whitespace_or_eol_at_cursor, metrics);
+            while (prev.col > 0) {
+                var left = prev;
+                left.move_left(root, metrics) catch break;
+                if (!left.test_at(root, is_punctuation_vim, metrics)) break;
+                prev = left;
+            }
+            while (next.test_at(root, is_punctuation_vim, metrics)) next.move_right(root, metrics) catch break;
         }
-        prev.move_right(root, metrics) catch {};
     } else {
         Editor.move_cursor_left_until(root, &prev, is_word_boundary_left_vim, metrics);
         Editor.move_cursor_right_until(root, &next, is_word_boundary_right_vim, metrics);
