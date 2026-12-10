@@ -18,6 +18,7 @@ const file_link = @import("file_link");
 const syntax_validator = @import("syntax_validator");
 const richdoc = @import("richdoc");
 const jump_labels = @import("jump_labels.zig");
+const SmallRaw = @import("cbor_sso").SmallRaw;
 
 const Plane = @import("renderer").Plane;
 const Cell = @import("renderer").Cell;
@@ -146,6 +147,7 @@ const FocusedLines = struct {
 pub const CurSel = struct {
     cursor: Cursor = Cursor{},
     selection: ?Selection = null,
+    meta: SmallRaw = .empty,
 
     const List = std.ArrayList(?Self);
     const Self = @This();
@@ -161,6 +163,14 @@ pub const CurSel = struct {
     pub fn enable_selection(self: *Self, root: Buffer.Root, metrics: Buffer.Metrics) *Selection {
         self.selection = self.to_selection(root, metrics);
         return if (self.selection) |*sel| sel else unreachable;
+    }
+
+    pub fn set_meta_fixed(self: *Self, value: anytype) void {
+        self.meta = SmallRaw.init_fixed(value) catch .empty;
+    }
+
+    pub fn match_meta(self: *const Self, pattern: anytype) bool {
+        return cbor.match(self.meta.raw().bytes, pattern) catch false;
     }
 
     pub fn enable_selection_normal(self: *Self) *Selection {
@@ -3461,6 +3471,12 @@ pub const Editor = struct {
         };
         for (old.items) |*item_| if (item_.*) |*item| {
             (self.cursels.addOne(self.allocator) catch @panic("OOM collapse_cursors")).* = item.*;
+        };
+    }
+
+    pub fn clear_all_cursels_meta(self: *Self) void {
+        for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            cursel.meta = .empty;
         };
     }
 
