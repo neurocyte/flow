@@ -293,6 +293,7 @@
             ["<C-]>", "goto_definition"],
             ["<C-t>", "jump_back"],
             ["<C-6>", "open_previous_file"],
+            ["gv", "visual_reselect_vim"],
             ["gd", "goto_definition"],
             ["gD", "goto_declaration"],
             ["gf", "open_file"],
@@ -414,6 +415,7 @@
             ["o", "visual_swap_ends"],
             ["O", "visual_swap_ends"],
             ["r", "replace_char_input_vim", "visual"],
+            ["gv", "visual_reselect_vim"],
 
             ["p", ["paste_internal_vim_replace"], ["enter_mode", "normal"]],
             ["P", ["paste_internal_vim_replace_keep"], ["enter_mode", "normal"]],
@@ -458,6 +460,7 @@
             ["O", "visual_swap_ends"],
             ["v", "enter_mode", "visual"],
             ["r", "replace_char_input_vim", "visual"],
+            ["gv", "visual_reselect_vim"],
 
             ["h", "visual_left"],
             ["j", "visual_down"],

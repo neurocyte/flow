@@ -22,6 +22,7 @@ pub fn init() !void {
 }
 
 pub fn deinit() void {
+    if (visual_areas_allocator) |allocator| visual_areas.deinit(allocator);
     commands.deinit();
 }
 
@@ -430,6 +431,7 @@ const cmds_ = struct {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = try ed.buf_root();
+        start_visual_area(ed);
         ed.selection_mode = .line;
         if (try visual_block_to_primary(ed)) |range| {
             visual_line_set_range(root, ed.get_primary(), range.anchor, range.head, ed.metrics);
@@ -452,6 +454,7 @@ const cmds_ = struct {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
+        start_visual_area(ed);
         if (try visual_block_to_primary(ed)) |range|
             return visual_set_range(root, ed.get_primary(), range.anchor, range.head, ed.metrics);
         for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
@@ -466,6 +469,7 @@ const cmds_ = struct {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
+        start_visual_area(ed);
         const primary = ed.get_primary();
         const range = if (is_visual_line(primary)) visual_line_range_of(primary) else visual_range_of(root, primary, ed.metrics);
         try visual_block_set(ed, root, range.anchor, range.head);
@@ -1334,6 +1338,17 @@ const cmds_ = struct {
     }
     pub const repeat_char_motion_reverse_vim_meta: Meta = .{ .description = "Repeat the last f, t, F or T in the other direction (vim)", .arguments = &.{.string} };
 
+    pub fn visual_reselect_vim(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const key = visual_area_key(ed) orelse return;
+        const areas = visual_areas.get(key) orelse return;
+        if (current_visual_area(ed) == null) return select_visual_area(ed, ctx, areas.live orelse return);
+        try select_visual_area(ed, ctx, areas.previous orelse return);
+        if (visual_areas.getPtr(key)) |stored| stored.previous = areas.live;
+    }
+    pub const visual_reselect_vim_meta: Meta = .{ .description = "Select the previous visual area again (vim)" };
+
     pub fn replace_char_input_vim(_: *void, ctx: Ctx) Result {
         var mode_name: []const u8 = undefined;
         if (!try ctx.args.match(.{tp.extract(&mode_name)})) return error.InvalidReplaceCharArgument;
@@ -1364,6 +1379,84 @@ const cmds_ = struct {
     }
     pub const replace_char_vim_meta: Meta = .{ .arguments = &.{.string} };
 };
+
+const VisualMode = enum { char, line, block };
+const VisualArea = struct { mode: VisualMode, anchor: Cursor, head: Cursor };
+
+const VisualAreas = struct { live: ?VisualArea = null, previous: ?VisualArea = null };
+var visual_areas: std.AutoHashMapUnmanaged(u64, VisualAreas) = .empty;
+var visual_areas_allocator: ?Allocator = null;
+
+fn visual_area_key(ed: *const Editor) ?u64 {
+    return std.hash.Wyhash.hash(0, ed.file_path orelse return null);
+}
+
+fn visual_areas_of(ed: *Editor) ?*VisualAreas {
+    const key = visual_area_key(ed) orelse return null;
+    if (visual_areas_allocator == null) visual_areas_allocator = ed.allocator;
+    const entry = visual_areas.getOrPut(visual_areas_allocator.?, key) catch return null;
+    if (!entry.found_existing) entry.value_ptr.* = .{};
+    return entry.value_ptr;
+}
+
+fn record_visual_area(mode: VisualMode, anchor: Cursor, head: Cursor) void {
+    const ed = tui.get_active_editor() orelse return;
+    const areas = visual_areas_of(ed) orelse return;
+    areas.live = .{ .mode = mode, .anchor = anchor, .head = head };
+}
+
+fn start_visual_area(ed: *Editor) void {
+    if (ed.get_primary().selection != null) return;
+    const areas = visual_areas_of(ed) orelse return;
+    if (areas.live) |live| areas.previous = live;
+}
+
+fn current_visual_area(ed: *Editor) ?VisualArea {
+    if (visual_block_range(ed)) |range| return .{ .mode = .block, .anchor = range.anchor, .head = range.head };
+    const primary = ed.get_primary();
+    if (primary.selection == null) return null;
+    if (is_visual_line(primary)) {
+        const range = visual_line_range_of(primary);
+        return .{ .mode = .line, .anchor = range.anchor, .head = range.head };
+    }
+    const root = ed.buf_root() catch return null;
+    const range = visual_range_of(root, primary, ed.metrics);
+    return .{ .mode = .char, .anchor = range.anchor, .head = range.head };
+}
+
+fn clamp_to_buffer(root: Buffer.Root, cursor: Cursor, metrics: Buffer.Metrics) Cursor {
+    var c = cursor;
+    c.row = @min(c.row, last_line_vim(root, metrics));
+    const width = root.line_width(c.row, metrics) catch 0;
+    if (c.target != visual_block_eol) c.target = @min(c.target, width);
+    c.col = @min(c.col, width);
+    return c;
+}
+
+fn select_visual_area(ed: *Editor, ctx: command.Context, area: VisualArea) command.Result {
+    try cmd("enter_mode", command.fmt(.{switch (area.mode) {
+        .char => "visual",
+        .line => "visual line",
+        .block => "visual block",
+    }}));
+    const root = try ed.buf_root();
+    const anchor = clamp_to_buffer(root, area.anchor, ed.metrics);
+    const head = clamp_to_buffer(root, area.head, ed.metrics);
+    switch (area.mode) {
+        .block => try visual_block_set(ed, root, anchor, head),
+        .char, .line => {
+            var primary = ed.get_primary().*;
+            primary.meta = .empty;
+            ed.cursels.clearRetainingCapacity();
+            (try ed.cursels.addOne(ed.allocator)).* = primary;
+            if (area.mode == .line) {
+                ed.selection_mode = .line;
+                visual_line_set_range(root, ed.get_primary(), anchor, head, ed.metrics);
+            } else visual_set_range(root, ed.get_primary(), anchor, head, ed.metrics);
+        },
+    }
+    ed.clamp(ctx.now);
+}
 
 const ReplaceMode = enum { normal, visual };
 var pending_replace: struct { mode: ReplaceMode, count: usize } = .{ .mode = .normal, .count = 1 };
@@ -1792,7 +1885,9 @@ fn paste_replace_vim(ctx: command.Context, selection: ReplaceSelection, mode: Re
                 cut_text, root = try ed.cut_selection(root, cursel, clipboard.allocator);
                 cut_texts.appendAssumeCapacity(cut_text);
             }
+            const begin = cursel.cursor;
             root = try replace_selection(ed, root, cursel, entry, cut_text, selection, b.allocator);
+            if (cursel_idx == ed.cursels.items.len - 1) record_pasted_area(ed, root, begin, entry, selection);
             idx = if (idx == 0) clipboard_entries.len - 1 else idx - 1;
             bytes += entry.text.len;
         }
@@ -1815,6 +1910,21 @@ fn paste_replace_vim(ctx: command.Context, selection: ReplaceSelection, mode: Re
     try ed.update_buf(root, ctx.now);
     ed.clamp(ctx.now);
     ed.need_render();
+}
+
+fn record_pasted_area(ed: *Editor, root: Buffer.Root, begin: Cursor, entry: tui.Clipboard.Entry, selection: ReplaceSelection) void {
+    const text = entry.text;
+    if (text.len == 0) return;
+    const lines = std.mem.count(u8, text, "\n") + @intFromBool(!ends_with_newline(text));
+    if (selection == .lines) return record_visual_area(.line, .{ .row = begin.row }, .{ .row = begin.row + lines - 1 });
+    if (entry.match_meta(linewise)) {
+        var end: Cursor = .{ .row = begin.row + lines };
+        end.move_end(root, ed.metrics);
+        move_cursor_off_eol(root, &end, ed.metrics);
+        return record_visual_area(.char, .{ .row = begin.row + 1 }, end);
+    }
+    const pos = root.get_byte_pos(begin, ed.metrics, .lf) catch return;
+    record_visual_area(.char, begin, root.byte_offset_to_line_and_col(pos + text.len - 1, ed.metrics, .lf));
 }
 
 fn replace_selection(ed: *Editor, root: Buffer.Root, cursel: *CurSel, entry: tui.Clipboard.Entry, cut_text: []const u8, selection: ReplaceSelection, allocator: Allocator) !Buffer.Root {
@@ -2456,6 +2566,7 @@ fn visual_set_range(root: Buffer.Root, cursel: *CurSel, anchor: Cursor, head: Cu
     }
     cursel.selection = sel;
     cursel.cursor = head;
+    record_visual_area(.char, anchor, head);
 }
 
 fn visual_line_anchor_col(cursel: *const CurSel) ?usize {
@@ -2481,6 +2592,7 @@ fn visual_line_set_range(root: Buffer.Root, cursel: *CurSel, anchor: Cursor, hea
     cursel.selection = .{ .begin = begin, .end = end };
     cursel.cursor = head;
     cursel.set_meta_fixed(.{ "vla", anchor.col });
+    record_visual_area(.line, anchor, head);
 }
 
 // The block head is the primary cursel. Every cursel of the block holds the anchor in its meta.
@@ -2509,6 +2621,7 @@ fn visual_block_top_left(root: Buffer.Root, range: VisualRange, metrics: Buffer.
 }
 
 fn visual_block_set(ed: *Editor, root: Buffer.Root, anchor: Cursor, head: Cursor) error{OutOfMemory}!void {
+    record_visual_area(.block, anchor, head);
     const cols = visual_block_columns(root, .{ .anchor = anchor, .head = head }, ed.metrics);
     ed.cursels.clearRetainingCapacity();
     var row = anchor.row;
