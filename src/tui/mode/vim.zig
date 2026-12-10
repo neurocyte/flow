@@ -584,6 +584,7 @@ const cmds_ = struct {
         const range = visual_block_range(ed) orelse return;
         visual_block_sort(ed);
         try copy_selections(ed);
+        try tag_blockwise(ed, root, range);
         for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
             cursel.selection = null;
         };
@@ -776,12 +777,12 @@ const cmds_ = struct {
     pub fn paste_internal_vim_after(_: *void, ctx: Ctx) Result {
         try paste_vim(ctx, .after);
     }
-    pub const paste_internal_vim_after_meta: Meta = .{ .description = "Paste from internal clipboard, yanked lines below the current line (vim)" };
+    pub const paste_internal_vim_after_meta: Meta = .{ .description = "Paste from internal clipboard, yanked lines below the current line (vim)", .arguments = &.{.integer} };
 
     pub fn paste_internal_vim_before(_: *void, ctx: Ctx) Result {
         try paste_vim(ctx, .before);
     }
-    pub const paste_internal_vim_before_meta: Meta = .{ .description = "Paste from internal clipboard, yanked lines above the current line (vim)" };
+    pub const paste_internal_vim_before_meta: Meta = .{ .description = "Paste from internal clipboard, yanked lines above the current line (vim)", .arguments = &.{.integer} };
 
     pub fn paste_internal_vim_replace(_: *void, ctx: Ctx) Result {
         try paste_replace_vim(ctx, .chars, .cut);
@@ -1695,9 +1696,26 @@ fn paste_vim(ctx: command.Context, placement: PastePlacement) command.Result {
         ed.logger.print("paste: nothing to paste", .{});
         return;
     }
+    var count: usize = 1;
+    _ = ctx.args.match(.{tp.extract(&count)}) catch false;
+    count = @max(count, 1);
 
     const b = try ed.buf_for_update();
     var root = b.root;
+
+    var block_width: usize = 0;
+    var block_eol = false;
+    if (clipboard_entries[0].match_meta(.{ "vim", "blockwise", cbor.extract(&block_width), cbor.extract(&block_eol) })) {
+        var i = ed.cursels.items.len;
+        while (i > 0) {
+            i -= 1;
+            const cursel = &(ed.cursels.items[i] orelse continue);
+            root = try paste_block(ed, root, cursel, clipboard_entries, .{ .width = block_width, .eol = block_eol }, count, placement, b.allocator);
+        }
+        try ed.update_buf(root, ctx.now);
+        ed.clamp(ctx.now);
+        return;
+    }
 
     var bytes: usize = 0;
     var cursel_idx = ed.cursels.items.len - 1;
@@ -1707,7 +1725,8 @@ fn paste_vim(ctx: command.Context, placement: PastePlacement) command.Result {
         const cursel_ = &ed.cursels.items[cursel_idx];
         if (cursel_.*) |*cursel| {
             const entry = clipboard_entries[idx];
-            const text = entry.text;
+            const text = if (count > 1) try repeat_text(ed.allocator, entry.text, count) else entry.text;
+            defer if (count > 1) ed.allocator.free(text);
             if (entry.match_meta(linewise)) {
                 const same_line = if (before) |prev| cursel.cursor.row == prev.line_row else false;
                 if (placement == .before and same_line) cursel.cursor.row = before.?.block_row;
@@ -2542,6 +2561,8 @@ fn visual_block_cut_op(ctx: command.Context, op: ChangeOp, cut_range: VisualBloc
     }
     const top_left = visual_block_top_left(root, range, ed.metrics);
     visual_block_sort(ed);
+    try copy_selections(ed);
+    try tag_blockwise(ed, root, range);
     // rows that end before the block are not changed, but one cursor stays
     var i: usize = 0;
     while (i < ed.cursels.items.len and ed.cursels.items.len > 1) {
@@ -2558,7 +2579,16 @@ fn visual_block_cut_op(ctx: command.Context, op: ChangeOp, cut_range: VisualBloc
     if (primary_sel != null and primary_sel.?.empty()) {
         ed.get_primary().selection = null;
     } else {
-        ed.cut_forward_internal(ctx) catch {};
+        const b = try ed.buf_for_update();
+        var new_root = b.root;
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| if (cursel.selection) |sel| {
+            if (sel.empty()) {
+                cursel.selection = null;
+                continue;
+            }
+            new_root = try ed.delete_selection(new_root, cursel, b.allocator);
+        };
+        try ed.update_buf(new_root, ctx.now);
     }
     if (op == .change) {
         visual_block_sort(ed);
@@ -2865,6 +2895,66 @@ fn lines_to_count_line(ctx: command.Context, default: CountLineDefault, op: enum
         },
     }
     ed.clamp(ctx.now);
+}
+
+const Block = struct { width: usize, eol: bool };
+
+fn tag_blockwise(ed: *Editor, root: Buffer.Root, range: VisualRange) error{OutOfMemory}!void {
+    const cols = visual_block_columns(root, range, ed.metrics);
+    var width: usize = cols.right - cols.left + 1;
+    if (cols.eol) {
+        width = 0;
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| if (cursel.selection) |sel| {
+            width = @max(width, sel.end.col -| sel.begin.col);
+        };
+    }
+    const clipboard = tui.clipboard();
+    try clipboard.group_add_meta(clipboard.current_group(), .{ "vim", "blockwise", width, cols.eol });
+}
+
+fn paste_block(ed: *Editor, root_: Buffer.Root, cursel: *CurSel, entries: []const tui.Clipboard.Entry, block: Block, count: usize, placement: PastePlacement, allocator: Allocator) !Buffer.Root {
+    var root = root_;
+    cursel.selection = null;
+    const top = cursel.cursor.row;
+    var col = cursel.cursor.col;
+    if (placement == .after and col < (root.line_width(top, ed.metrics) catch 0)) {
+        var next = cursel.cursor;
+        next.move_right(root, ed.metrics) catch {};
+        col = next.col;
+    }
+    for (entries, 0..) |entry, i| {
+        const row = top + i;
+        while (row > last_line_vim(root, ed.metrics)) {
+            const last = last_line_vim(root, ed.metrics);
+            _, _, root = try root.insert_chars(last, root.line_width(last, ed.metrics) catch 0, "\n", allocator, ed.metrics);
+        }
+        var width = root.line_width(row, ed.metrics) catch 0;
+        if (width < col) {
+            root = try insert_spaces(root, row, width, col - width, allocator, ed.metrics);
+            width = col;
+        }
+        const text_follows = width > col;
+        var pos = col;
+        for (0..count) |n| {
+            const before = root.line_width(row, ed.metrics) catch 0;
+            if (entry.text.len > 0) _, _, root = try root.insert_chars(row, pos, entry.text, allocator, ed.metrics);
+            const text_width = (root.line_width(row, ed.metrics) catch 0) - before;
+            const pad = block.width -| text_width;
+            if (pad > 0 and (!block.eol or text_follows or n + 1 < count))
+                root = try insert_spaces(root, row, pos + text_width, pad, allocator, ed.metrics);
+            pos += text_width + (if (!block.eol or text_follows or n + 1 < count) pad else 0);
+        }
+    }
+    cursel.cursor = .{ .row = top, .col = col, .target = col };
+    return root;
+}
+
+fn insert_spaces(root: Buffer.Root, row: usize, col: usize, n: usize, allocator: Allocator, metrics: Buffer.Metrics) !Buffer.Root {
+    const spaces = try allocator.alloc(u8, n);
+    defer allocator.free(spaces);
+    @memset(spaces, ' ');
+    _, _, const root_ = try root.insert_chars(row, col, spaces, allocator, metrics);
+    return root_;
 }
 
 fn tag_linewise() error{OutOfMemory}!void {
