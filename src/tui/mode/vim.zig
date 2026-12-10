@@ -173,10 +173,27 @@ const cmds_ = struct {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         try remove_unused_indent(ed, ctx);
+        try repeat_insert(ed, ctx);
         if (try visual_block_insert_exit(ed, ctx)) return ed.clamp(ctx.now);
         try move_cursors(ctx, move_cursor_left_vim);
     }
     pub const exit_insert_vim_meta: Meta = .{ .description = "Move the cursor for the end of insert mode (vim)" };
+
+    pub fn insert_count_vim(_: *void, _: Ctx) Result {
+        insert_repeat = .{ .count = take_count() orelse 1 };
+    }
+    pub const insert_count_vim_meta: Meta = .{ .description = "Take the count for the next insert (vim)" };
+
+    pub fn insert_start_vim(_: *void, ctx: Ctx) Result {
+        var kind: []const u8 = "text";
+        _ = try ctx.args.match(.{tp.extract(&kind)});
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const cursor = ed.get_primary().cursor;
+        insert_repeat.lines = std.mem.eql(u8, kind, "lines");
+        insert_repeat.start = if (insert_repeat.lines) .{ .row = cursor.row } else cursor;
+    }
+    pub const insert_start_vim_meta: Meta = .{ .description = "Mark the start of an insert for its count (vim)", .arguments = &.{.string} };
 
     pub fn insert_line_after_vim(_: *void, ctx: Ctx) Result {
         try insert_line_vim_indented(ctx, .after);
@@ -3017,6 +3034,27 @@ fn mark_unused_indent(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metric
     const line_width = root.line_width(cursor.row, metrics) catch return;
     if (cursor.col != line_width or !is_in_indent_vim(root, cursor, metrics)) return;
     cursel.set_meta_fixed(.{ "vai", cursor.row, cursor.col });
+}
+
+var insert_repeat: struct { count: usize = 1, start: Cursor = .{}, lines: bool = false } = .{};
+
+fn repeat_insert(ed: *Editor, ctx: command.Context) command.Result {
+    const repeat = insert_repeat;
+    insert_repeat = .{};
+    if (repeat.count <= 1) return;
+    const end = ed.get_primary().cursor;
+    if (repeat.start.right_of(end)) return;
+    const typed = try ed.get_selection(.{ .begin = repeat.start, .end = end }, ed.allocator);
+    defer ed.allocator.free(typed);
+    const text = if (repeat.lines) try std.mem.concat(ed.allocator, u8, &.{ "\n", typed }) else try ed.allocator.dupe(u8, typed);
+    defer ed.allocator.free(text);
+    if (text.len == 0) return;
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        for (1..repeat.count) |_| root = try ed.insert(root, cursel, text, b.allocator);
+    };
+    try ed.update_buf(root, ctx.now);
 }
 
 fn remove_unused_indent(ed: *Editor, ctx: command.Context) command.Result {

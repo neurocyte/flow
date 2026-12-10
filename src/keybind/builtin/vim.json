@@ -106,12 +106,12 @@
             ["zz", "scroll_view_center"],
             ["zb", "scroll_view_bottom"],
 
-            ["i", "enter_mode", "insert"],
-            ["a", ["enter_mode", "insert"], ["move_right"]],
-            ["I", ["enter_mode", "insert"], ["smart_move_begin"]],
-            ["A", ["enter_mode", "insert"], ["move_end"]],
-            ["o", ["enter_mode", "insert"], ["insert_line_after_vim"]],
-            ["O", ["enter_mode", "insert"], ["insert_line_before_vim"]],
+            ["i", ["insert_count_vim"], ["enter_mode", "insert"], ["insert_start_vim"]],
+            ["a", ["insert_count_vim"], ["enter_mode", "insert"], ["move_right"], ["insert_start_vim"]],
+            ["I", ["insert_count_vim"], ["enter_mode", "insert"], ["smart_move_begin"], ["insert_start_vim"]],
+            ["A", ["insert_count_vim"], ["enter_mode", "insert"], ["move_end"], ["insert_start_vim"]],
+            ["o", ["insert_count_vim"], ["enter_mode", "insert"], ["insert_line_after_vim"], ["insert_start_vim", "lines"]],
+            ["O", ["insert_count_vim"], ["enter_mode", "insert"], ["insert_line_before_vim"], ["insert_start_vim", "lines"]],
 
             ["r", "replace_char_input_vim", "normal"],
             ["x", "cut_forward_vim"],
