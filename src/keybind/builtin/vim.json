@@ -106,8 +106,8 @@
             ["a", ["enter_mode", "insert"], ["move_right"]],
             ["I", ["enter_mode", "insert"], ["smart_move_begin"]],
             ["A", ["enter_mode", "insert"], ["move_end"]],
-            ["o", ["enter_mode", "insert"], ["smart_insert_line_after"]],
-            ["O", ["enter_mode", "insert"], ["smart_insert_line_before"]],
+            ["o", ["enter_mode", "insert"], ["insert_line_after_vim"]],
+            ["O", ["enter_mode", "insert"], ["insert_line_before_vim"]],
 
             ["r", "replace_char_input_vim", "normal"],
             ["x", "cut_forward_vim"],
@@ -173,6 +173,7 @@
 
             ["C", ["change_to_end_vim"], ["enter_mode", "insert"]],
             ["cc", ["change_lines_internal_vim"], ["enter_mode", "insert"]],
+            ["S", ["change_lines_internal_vim"], ["enter_mode", "insert"]],
             ["cw", ["change_word_right_vim"], ["enter_mode", "insert"]],
             ["cb", ["change_word_left_vim"], ["enter_mode", "insert"]],
             ["c$", ["change_to_end_vim"], ["enter_mode", "insert"]],
@@ -562,7 +563,7 @@
 
             ["<Del>", "delete_forward"],
             ["<BS>", "delete_backward"],
-            ["<CR>", "smart_insert_line"],
+            ["<CR>", "insert_line_break_vim"],
             ["<Tab>", "indent_at"],
 
             ["<C-w>", "delete_word_left"],

@@ -172,10 +172,30 @@ const cmds_ = struct {
     pub fn exit_insert_vim(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
+        try remove_unused_indent(ed, ctx);
         if (try visual_block_insert_exit(ed, ctx)) return ed.clamp(ctx.now);
         try move_cursors(ctx, move_cursor_left_vim);
     }
     pub const exit_insert_vim_meta: Meta = .{ .description = "Move the cursor for the end of insert mode (vim)" };
+
+    pub fn insert_line_after_vim(_: *void, ctx: Ctx) Result {
+        try insert_line_vim_indented(ctx, .after);
+    }
+    pub const insert_line_after_vim_meta: Meta = .{ .description = "Insert a line after the cursor line with its indent (vim)" };
+
+    pub fn insert_line_before_vim(_: *void, ctx: Ctx) Result {
+        try insert_line_vim_indented(ctx, .before);
+    }
+    pub const insert_line_before_vim_meta: Meta = .{ .description = "Insert a line before the cursor line with its indent (vim)" };
+
+    pub fn insert_line_break_vim(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        try cmd("smart_insert_line", ctx);
+        const root = try ed.buf_root();
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| mark_unused_indent(root, cursel, ed.metrics);
+    }
+    pub const insert_line_break_vim_meta: Meta = .{ .description = "Insert a line break (vim insert)" };
 
     pub fn move_right_vim(_: *void, ctx: Ctx) Result {
         try move_cursors(ctx, move_cursor_right_vim);
@@ -2101,6 +2121,7 @@ fn change_lines_of(ed: *Editor, root_: Buffer.Root, cursel: *CurSel, clipboard_a
     defer ed.allocator.free(line);
     if (line.len > 0) root = try insert_line_vim(ed, root, cursel, line, allocator);
     move_cursor_first_non_blank(root, &cursel.cursor, ed.metrics);
+    mark_unused_indent(root, cursel, ed.metrics);
     return root;
 }
 
@@ -2704,6 +2725,81 @@ fn visual_move_arg(ctx: command.Context, move: Editor.cursor_operator_const_arg)
 
 fn move_cursor_first_non_blank_op(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
     move_cursor_first_non_blank(root, cursor, metrics);
+}
+
+fn mark_unused_indent(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) void {
+    const cursor = cursel.cursor;
+    if (cursor.col == 0) return;
+    const line_width = root.line_width(cursor.row, metrics) catch return;
+    if (cursor.col != line_width or !is_in_indent_vim(root, cursor, metrics)) return;
+    cursel.set_meta_fixed(.{ "vai", cursor.row, cursor.col });
+}
+
+fn remove_unused_indent(ed: *Editor, ctx: command.Context) command.Result {
+    const root_ = try ed.buf_root();
+    const any = for (ed.cursels.items) |*cursel_| {
+        if (cursel_.*) |*cursel| if (is_unused_indent(root_, cursel, ed.metrics)) break true;
+    } else false;
+    if (!any) return;
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        if (!is_unused_indent(root, cursel, ed.metrics)) continue;
+        cursel.meta = .empty;
+        cursel.selection = .{ .begin = .{ .row = cursel.cursor.row, .col = 0 }, .end = cursel.cursor };
+        root = try ed.delete_selection(root, cursel, b.allocator);
+        cursel.selection = null;
+    };
+    try ed.update_buf(root, ctx.now);
+}
+
+fn is_unused_indent(root: Buffer.Root, cursel: *const CurSel, metrics: Buffer.Metrics) bool {
+    var row: usize = 0;
+    var col: usize = 0;
+    if (!cursel.match_meta(.{ "vai", cbor.extract(&row), cbor.extract(&col) })) return false;
+    if (cursel.cursor.row != row or cursel.cursor.col != col) return false;
+    const line_width = root.line_width(row, metrics) catch return false;
+    return line_width == col and is_in_indent_vim(root, cursel.cursor, metrics);
+}
+
+fn indent_text(ed: *Editor, root: Buffer.Root, row: usize, allocator: Allocator) ![]const u8 {
+    const begin: Cursor = .{ .row = row, .col = 0 };
+    var end = begin;
+    move_cursor_first_non_blank(root, &end, ed.metrics);
+    return Editor.copy_selection(root, .{ .begin = begin, .end = end }, allocator, ed.metrics);
+}
+
+fn insert_line_vim_indented(ctx: command.Context, placement: PastePlacement) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        cursel.selection = null;
+        const row = cursel.cursor.row;
+        const indent = try indent_text(ed, root, row, ed.allocator);
+        defer ed.allocator.free(indent);
+        switch (placement) {
+            .after => {
+                cursel.cursor.move_end(root, ed.metrics);
+                const text = try std.mem.concat(ed.allocator, u8, &.{ "\n", indent });
+                defer ed.allocator.free(text);
+                root = try ed.insert(root, cursel, text, b.allocator);
+            },
+            .before => {
+                cursel.cursor = .{ .row = row, .col = 0 };
+                const text = try std.mem.concat(ed.allocator, u8, &.{ indent, "\n" });
+                defer ed.allocator.free(text);
+                root = try ed.insert(root, cursel, text, b.allocator);
+                cursel.cursor = .{ .row = row, .col = 0 };
+                cursel.cursor.move_end(root, ed.metrics);
+            },
+        }
+        cursel.cursor.target = cursel.cursor.col;
+        mark_unused_indent(root, cursel, ed.metrics);
+    };
+    try ed.update_buf(root, ctx.now);
+    ed.clamp(ctx.now);
 }
 
 const CountLineDefault = enum { first, last };
