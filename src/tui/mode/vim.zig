@@ -727,19 +727,8 @@ const cmds_ = struct {
         const clipboard = tui.clipboard();
         clipboard.start_group();
         for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-            const sel = cursel.selection orelse continue;
-            var indent_end = sel.begin;
-            move_cursor_first_non_blank(root, &indent_end, ed.metrics);
-            const indent = try Editor.copy_selection(root, .{ .begin = sel.begin, .end = indent_end }, ed.allocator, ed.metrics);
-            defer ed.allocator.free(indent);
-
-            const cut_text, root = try ed.cut_selection(root, cursel, clipboard.allocator);
-            clipboard.add_chunk(cut_text);
-            // keep one line with the indent of the first changed line
-            const line = try std.mem.concat(ed.allocator, u8, &.{ indent, if (ends_with_newline(cut_text)) "\n" else "" });
-            defer ed.allocator.free(line);
-            if (line.len > 0) root = try insert_line_vim(ed, root, cursel, line, b.allocator);
-            move_cursor_first_non_blank(root, &cursel.cursor, ed.metrics);
+            if (cursel.selection == null) continue;
+            root = try change_lines_of(ed, root, cursel, clipboard.allocator, b.allocator);
         };
         try tag_linewise();
 
@@ -1269,7 +1258,292 @@ const cmds_ = struct {
         try copy_selections_to_start(ed);
     }
     pub const copy_around_backticks_meta: Meta = .{ .description = "Copy around ``" };
+
+    pub fn operator_vim(_: *void, ctx: Ctx) Result {
+        var op_name: []const u8 = undefined;
+        var motion_name: []const u8 = undefined;
+        if (!try ctx.args.match(.{ tp.extract(&op_name), tp.extract(&motion_name) }))
+            return error.InvalidOperatorArgument;
+        const op = std.meta.stringToEnum(RangeOp, op_name) orelse return error.InvalidOperatorArgument;
+        const motion = std.meta.stringToEnum(Motion, motion_name) orelse return error.InvalidOperatorArgument;
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const count = take_count();
+        if (try range_op(ed, ctx, op, MotionRange{ .motion = motion, .op = op, .count = count }))
+            if (op == .change) try cmd("enter_mode", command.fmt(.{"insert"}));
+    }
+    pub const operator_vim_meta: Meta = .{ .description = "Cut, change or copy to a motion (vim)", .arguments = &.{ .string, .string } };
+
+    pub fn char_motion_vim(_: *void, ctx: Ctx) Result {
+        var motion_name: []const u8 = undefined;
+        var op_name: []const u8 = undefined;
+        if (!try ctx.args.match(.{ tp.extract(&motion_name), tp.extract(&op_name) }))
+            return error.InvalidCharMotionArgument;
+        const motion = std.meta.stringToEnum(CharMotion, motion_name) orelse return error.InvalidCharMotionArgument;
+        const op = std.meta.stringToEnum(CharMotionOp, op_name) orelse return error.InvalidCharMotionArgument;
+        pending_char_motion = .{ .motion = motion, .op = op, .count = take_count() orelse 1 };
+        try cmd("move_to_char", command.fmt(.{switch (motion) {
+            .f, .t => "char_motion_right_vim",
+            .F, .T => "char_motion_left_vim",
+        }}));
+    }
+    pub const char_motion_vim_meta: Meta = .{ .description = "Move, extend, cut, change or copy to a character (vim)", .arguments = &.{ .string, .string } };
+
+    pub fn char_motion_right_vim(_: *void, ctx: Ctx) Result {
+        try char_motion_pending(ctx);
+    }
+    pub const char_motion_right_vim_meta: Meta = .{ .arguments = &.{.string} };
+
+    pub fn char_motion_left_vim(_: *void, ctx: Ctx) Result {
+        try char_motion_pending(ctx);
+    }
+    pub const char_motion_left_vim_meta: Meta = .{ .arguments = &.{.string} };
+
+    pub fn repeat_char_motion_vim(_: *void, ctx: Ctx) Result {
+        try repeat_char_motion(ctx, .same);
+    }
+    pub const repeat_char_motion_vim_meta: Meta = .{ .description = "Repeat the last f, t, F or T (vim)", .arguments = &.{.string} };
+
+    pub fn repeat_char_motion_reverse_vim(_: *void, ctx: Ctx) Result {
+        try repeat_char_motion(ctx, .reverse);
+    }
+    pub const repeat_char_motion_reverse_vim_meta: Meta = .{ .description = "Repeat the last f, t, F or T in the other direction (vim)", .arguments = &.{.string} };
 };
+
+fn take_count() ?usize {
+    const keybind = @import("keybind");
+    const count = keybind.current_integer_argument();
+    keybind.clear_integer_argument();
+    return count;
+}
+
+const CharMotion = enum { f, t, F, T };
+const CharMotionOp = enum { move, visual, cut, change, copy };
+
+const CharTarget = struct {
+    motion: CharMotion,
+    buf: [16]u8 = undefined,
+    len: usize = 0,
+
+    fn init(motion: CharMotion, text: []const u8) CharTarget {
+        var self: CharTarget = .{ .motion = motion };
+        self.len = @min(text.len, self.buf.len);
+        @memcpy(self.buf[0..self.len], text[0..self.len]);
+        return self;
+    }
+
+    fn egc(self: *const CharTarget) []const u8 {
+        return self.buf[0..self.len];
+    }
+
+    fn reversed(self: CharTarget) CharTarget {
+        var r = self;
+        r.motion = switch (self.motion) {
+            .f => .F,
+            .t => .T,
+            .F => .f,
+            .T => .t,
+        };
+        return r;
+    }
+};
+
+// the last f, t, F or T, for ; and , (global)
+var last_char_target: ?CharTarget = null;
+var pending_char_motion: struct { motion: CharMotion, op: CharMotionOp, count: usize } = .{ .motion = .f, .op = .move, .count = 1 };
+
+fn char_motion_pending(ctx: command.Context) command.Result {
+    var egc: []const u8 = undefined;
+    if (!try ctx.args.match(.{tp.extract(&egc)})) return error.InvalidCharMotionArgument;
+    const target: CharTarget = .init(pending_char_motion.motion, egc);
+    try cmd("exit_mini_mode", .empty_from(ctx));
+    last_char_target = target;
+    try run_char_motion(ctx, target, pending_char_motion.op, pending_char_motion.count, false);
+}
+
+fn repeat_char_motion(ctx: command.Context, direction: enum { same, reverse }) command.Result {
+    var op_name: []const u8 = undefined;
+    if (!try ctx.args.match(.{tp.extract(&op_name)})) return error.InvalidCharMotionArgument;
+    const op = std.meta.stringToEnum(CharMotionOp, op_name) orelse return error.InvalidCharMotionArgument;
+    const count = take_count() orelse 1;
+    const last = last_char_target orelse return;
+    try run_char_motion(ctx, if (direction == .reverse) last.reversed() else last, op, count, true);
+}
+
+fn run_char_motion(ctx: command.Context, target: CharTarget, op: CharMotionOp, count: usize, repeat: bool) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    char_find = .{ .target = target, .count = count, .repeat = repeat };
+    switch (op) {
+        .move => try move_cursors(.empty_from(ctx), char_find_move),
+        .visual => try visual_move(.empty_from(ctx), char_find_move),
+        .cut, .change, .copy => {
+            const range_op_: RangeOp = switch (op) {
+                .cut => .cut,
+                .change => .change,
+                else => .copy,
+            };
+            if (try range_op(ed, ctx, range_op_, CharRange{ .target = target, .count = count, .repeat = repeat }))
+                if (op == .change) try cmd("enter_mode", command.fmt(.{"insert"}));
+        },
+    }
+}
+
+var char_find: struct { target: CharTarget, count: usize, repeat: bool } = undefined;
+
+fn char_find_move(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    cursor.* = find_char_vim(root, cursor.*, char_find.target, char_find.count, char_find.repeat, metrics) orelse return error.Stop;
+    cursor.target = cursor.col;
+}
+
+fn find_char_vim(root: Buffer.Root, cursor: Cursor, target: CharTarget, count: usize, repeat: bool, metrics: Buffer.Metrics) ?Cursor {
+    const forward = target.motion == .f or target.motion == .t;
+    const till = target.motion == .t or target.motion == .T;
+    const line_width = root.line_width(cursor.row, metrics) catch return null;
+    var pos = cursor;
+    var found: usize = 0;
+    var skip = repeat and till;
+    while (true) {
+        if (forward) {
+            if (pos.col >= line_width) return null;
+            pos.move_right(root, metrics) catch return null;
+            if (pos.col >= line_width) return null;
+        } else {
+            if (pos.col == 0) return null;
+            pos.move_left(root, metrics) catch return null;
+        }
+        if (skip) {
+            skip = false;
+            continue;
+        }
+        const egc, _, _ = root.egc_at(pos.row, pos.col, metrics) catch return null;
+        if (!std.mem.eql(u8, egc, target.egc())) continue;
+        found += 1;
+        if (found < @max(count, 1)) continue;
+        if (till) (if (forward) pos.move_left(root, metrics) else pos.move_right(root, metrics)) catch return null;
+        return pos;
+    }
+}
+
+const CharRange = struct {
+    target: CharTarget,
+    count: usize,
+    repeat: bool,
+
+    fn range(self: CharRange, root: Buffer.Root, cursor: Cursor, metrics: Buffer.Metrics) ?CutRange {
+        const pos = find_char_vim(root, cursor, self.target, self.count, self.repeat, metrics) orelse return null;
+        switch (self.target.motion) {
+            .f, .t => {
+                var end = pos;
+                end.move_right(root, metrics) catch return null;
+                return .{ .sel = .{ .begin = cursor, .end = end }, .start = cursor };
+            },
+            .F, .T => return .{ .sel = .{ .begin = pos, .end = cursor }, .start = pos },
+        }
+    }
+};
+
+const Motion = enum { h, l, j, k, w, W, e, E, b, B, @"0", @"^", @"$", G, gg, @"{", @"}" };
+
+const MotionRange = struct {
+    motion: Motion,
+    op: RangeOp,
+    count: ?usize,
+
+    fn range(self: MotionRange, root: Buffer.Root, cursor: Cursor, metrics: Buffer.Metrics) ?CutRange {
+        const count = @max(self.count orelse 1, 1);
+        const exclusive_op: ChangeOp = if (self.op == .change) .change else .cut;
+        switch (self.motion) {
+            .h => {
+                if (cursor.col == 0) return null;
+                var begin = cursor;
+                for (0..count) |_| {
+                    if (begin.col == 0) break;
+                    begin.move_left(root, metrics) catch break;
+                }
+                return .{ .sel = .{ .begin = begin, .end = cursor } };
+            },
+            .l => {
+                const line_width = root.line_width(cursor.row, metrics) catch return null;
+                if (cursor.col >= line_width) return null;
+                return char_right_range(root, cursor, count, metrics);
+            },
+            .j => {
+                const last = last_line_vim(root, metrics);
+                if (cursor.row >= last) return null;
+                return lines_range(root, cursor.row, @min(cursor.row + count, last), cursor, metrics);
+            },
+            .k => {
+                if (cursor.row == 0) return null;
+                var start = cursor;
+                for (0..count) |_| start.move_up(root, metrics) catch break;
+                move_cursor_off_eol(root, &start, metrics);
+                return lines_range(root, start.row, cursor.row, start, metrics);
+            },
+            .w, .W => {
+                const kind: WordKind = if (self.motion == .w) .word else .long_word;
+                if (self.op == .change) return change_word_range_kind(root, cursor, count, kind, metrics);
+                return word_right_range_kind(root, cursor, count, kind, exclusive_op, metrics);
+            },
+            .e, .E => {
+                const kind: WordKind = if (self.motion == .e) .word else .long_word;
+                var end = cursor;
+                for (0..count) |_| end_word_vim(root, &end, kind, false, metrics) catch break;
+                if (end.eql(cursor)) return null;
+                end.move_right(root, metrics) catch {};
+                return .{ .sel = .{ .begin = cursor, .end = end } };
+            },
+            .b, .B => {
+                const kind: WordKind = if (self.motion == .b) .word else .long_word;
+                var begin = cursor;
+                for (0..count) |_| bck_word_vim(root, &begin, kind, metrics) catch break;
+                if (begin.eql(cursor)) return null;
+                return exclusive_range_vim(root, begin, cursor, exclusive_op, metrics);
+            },
+            .@"0" => {
+                if (cursor.col == 0) return null;
+                return .{ .sel = .{ .begin = .{ .row = cursor.row, .col = 0 }, .end = cursor } };
+            },
+            .@"^" => {
+                var first = cursor;
+                move_cursor_first_non_blank(root, &first, metrics);
+                if (first.col == cursor.col) return null;
+                return if (first.col < cursor.col)
+                    .{ .sel = .{ .begin = first, .end = cursor } }
+                else
+                    .{ .sel = .{ .begin = cursor, .end = first }, .start = cursor };
+            },
+            .@"$" => return line_end_range(root, cursor, count, metrics, self.op == .cut),
+            .G, .gg => {
+                const last = last_line_vim(root, metrics);
+                const row = if (self.count) |n| @min(@max(n, 1) - 1, last) else if (self.motion == .G) last else 0;
+                var target: Cursor = .{ .row = row, .col = 0 };
+                move_cursor_first_non_blank(root, &target, metrics);
+                const start = if (target.right_of(cursor)) cursor else target;
+                return lines_range(root, @min(row, cursor.row), @max(row, cursor.row), start, metrics);
+            },
+            .@"}", .@"{" => {
+                var pos = cursor;
+                for (0..count) |_| (if (self.motion == .@"}")
+                    Editor.move_cursor_to_next_empty_line(root, &pos, metrics)
+                else
+                    Editor.move_cursor_to_prev_empty_line(root, &pos, metrics)) catch break;
+                if (pos.eql(cursor)) return null;
+                return if (self.motion == .@"}")
+                    exclusive_range_vim(root, cursor, pos, exclusive_op, metrics)
+                else
+                    exclusive_range_vim(root, pos, cursor, exclusive_op, metrics);
+            },
+        }
+    }
+};
+
+fn lines_range(root: Buffer.Root, first: usize, last: usize, start: Cursor, metrics: Buffer.Metrics) CutRange {
+    var end: Cursor = .{ .row = last, .col = 0 };
+    end.move_end(root, metrics);
+    end.move_right(root, metrics) catch {};
+    return .{ .sel = .{ .begin = .{ .row = first, .col = 0 }, .end = end }, .linewise = true, .start = start };
+}
 
 const PastePlacement = enum { before, after };
 
@@ -1598,17 +1872,35 @@ fn visual_cursor_page_down(root: Buffer.Root, cursor: *Cursor, view: *const Buff
     move_cursor_to_line_start_vim(root, cursor, metrics);
 }
 
-const CutRange = struct { sel: Selection, linewise: bool = false };
+const CutRange = struct { sel: Selection, linewise: bool = false, start: ?Cursor = null };
 const CutRangeFn = *const fn (root: Buffer.Root, cursor: Cursor, count: usize, metrics: Buffer.Metrics) ?CutRange;
 
 const ChangeOp = enum { cut, change };
+
+const RangeOp = enum { cut, change, copy };
+
+const FnRange = struct {
+    f: CutRangeFn,
+    count: usize,
+
+    fn range(self: FnRange, root: Buffer.Root, cursor: Cursor, metrics: Buffer.Metrics) ?CutRange {
+        return self.f(root, cursor, self.count, metrics);
+    }
+};
 
 fn cut_count_range(ctx: command.Context, range: CutRangeFn, op: ChangeOp) command.Result {
     const mv = tui.mainview() orelse return;
     const ed = mv.get_active_editor() orelse return;
     var count: usize = 1;
     _ = ctx.args.match(.{tp.extract(&count)}) catch false;
-    count = @max(count, 1);
+    _ = try range_op(ed, ctx, switch (op) {
+        .cut => .cut,
+        .change => .change,
+    }, FnRange{ .f = range, .count = @max(count, 1) });
+}
+
+fn range_op(ed: *Editor, ctx: command.Context, op: RangeOp, ranges: anytype) !bool {
+    if (op == .copy) return copy_ranges(ed, ctx, ranges);
     const pause = op == .change and !ed.pause_undo;
     if (pause) try ed.pause_undo_history(ctx);
     errdefer if (pause) ed.resume_undo_history(ctx) catch {};
@@ -1618,12 +1910,16 @@ fn cut_count_range(ctx: command.Context, range: CutRangeFn, op: ChangeOp) comman
     var cut_any = false;
     var all_linewise = true;
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-        const r: CutRange = if (cursel.selection) |sel| .{ .sel = sel } else range(root, cursel.cursor, count, ed.metrics) orelse continue;
+        const r: CutRange = if (cursel.selection) |sel| .{ .sel = sel } else ranges.range(root, cursel.cursor, ed.metrics) orelse continue;
         if (r.sel.empty()) continue;
         if (!cut_any) clipboard.start_group();
         cut_any = true;
         if (!r.linewise) all_linewise = false;
         cursel.selection = r.sel;
+        if (r.linewise and op == .change) {
+            root = try change_lines_of(ed, root, cursel, clipboard.allocator, b.allocator);
+            continue;
+        }
         const cut_text, root = try ed.cut_selection(root, cursel, clipboard.allocator);
         clipboard.add_chunk(cut_text);
         if (r.linewise) {
@@ -1631,7 +1927,10 @@ fn cut_count_range(ctx: command.Context, range: CutRangeFn, op: ChangeOp) comman
             move_cursor_first_non_blank(root, &cursel.cursor, ed.metrics);
         }
     };
-    if (!cut_any) return;
+    if (!cut_any) {
+        if (pause) try ed.resume_undo_history(ctx);
+        return false;
+    }
     if (all_linewise) try tag_linewise();
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
         if (op == .cut) move_cursor_off_eol(root, &cursel.cursor, ed.metrics);
@@ -1639,6 +1938,46 @@ fn cut_count_range(ctx: command.Context, range: CutRangeFn, op: ChangeOp) comman
     };
     try ed.update_buf(root, ctx.now);
     ed.clamp(ctx.now);
+    return true;
+}
+
+fn copy_ranges(ed: *Editor, ctx: command.Context, ranges: anytype) !bool {
+    const root = try ed.buf_root();
+    const clipboard = tui.clipboard();
+    var copied_any = false;
+    var all_linewise = true;
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const r = ranges.range(root, cursel.cursor, ed.metrics) orelse continue;
+        if (r.sel.empty()) continue;
+        if (!copied_any) clipboard.start_group();
+        copied_any = true;
+        if (!r.linewise) all_linewise = false;
+        clipboard.add_chunk(try Editor.copy_selection(root, r.sel, clipboard.allocator, ed.metrics));
+        var sel = r.sel;
+        sel.normalize();
+        collapse_to(cursel, r.start orelse sel.begin);
+    };
+    if (!copied_any) return false;
+    if (all_linewise) try tag_linewise();
+    ed.clamp(ctx.now);
+    return true;
+}
+
+fn change_lines_of(ed: *Editor, root_: Buffer.Root, cursel: *CurSel, clipboard_allocator: Allocator, allocator: Allocator) !Buffer.Root {
+    var root = root_;
+    const sel = cursel.selection orelse return root;
+    var indent_end = sel.begin;
+    move_cursor_first_non_blank(root, &indent_end, ed.metrics);
+    const indent = try Editor.copy_selection(root, .{ .begin = sel.begin, .end = indent_end }, ed.allocator, ed.metrics);
+    defer ed.allocator.free(indent);
+
+    const cut_text, root = try ed.cut_selection(root, cursel, clipboard_allocator);
+    tui.clipboard().add_chunk(cut_text);
+    const line = try std.mem.concat(ed.allocator, u8, &.{ indent, if (ends_with_newline(cut_text)) "\n" else "" });
+    defer ed.allocator.free(line);
+    if (line.len > 0) root = try insert_line_vim(ed, root, cursel, line, allocator);
+    move_cursor_first_non_blank(root, &cursel.cursor, ed.metrics);
+    return root;
 }
 
 fn is_in_indent_vim(root: Buffer.Root, cursor: Cursor, metrics: Buffer.Metrics) bool {
@@ -1674,8 +2013,12 @@ fn exclusive_range_vim(root: Buffer.Root, begin: Cursor, end: Cursor, op: Change
 }
 
 fn word_right_range_op(root: Buffer.Root, cursor: Cursor, count: usize, op: ChangeOp, metrics: Buffer.Metrics) CutRange {
+    return word_right_range_kind(root, cursor, count, .word, op, metrics);
+}
+
+fn word_right_range_kind(root: Buffer.Root, cursor: Cursor, count: usize, kind: WordKind, op: ChangeOp, metrics: Buffer.Metrics) CutRange {
     var end = cursor;
-    for (0..count) |i| fwd_word_vim(root, &end, .word, i == count - 1, metrics) catch break;
+    for (0..count) |i| fwd_word_vim(root, &end, kind, i == count - 1, metrics) catch break;
     return exclusive_range_vim(root, cursor, end, op, metrics);
 }
 
@@ -1708,11 +2051,15 @@ fn change_word_left_range(root: Buffer.Root, cursor: Cursor, count: usize, metri
 }
 
 fn change_word_range(root: Buffer.Root, cursor: Cursor, count: usize, metrics: Buffer.Metrics) ?CutRange {
-    if (word_class_vim(root, &cursor, .word, metrics) == .blank)
-        return word_right_range_op(root, cursor, count, .change, metrics);
+    return change_word_range_kind(root, cursor, count, .word, metrics);
+}
+
+fn change_word_range_kind(root: Buffer.Root, cursor: Cursor, count: usize, kind: WordKind, metrics: Buffer.Metrics) ?CutRange {
+    if (word_class_vim(root, &cursor, kind, metrics) == .blank)
+        return word_right_range_kind(root, cursor, count, kind, .change, metrics);
     var end = cursor;
-    for (0..count) |i| end_word_vim(root, &end, .word, i == 0, metrics) catch break;
-    if (word_class_vim(root, &end, .word, metrics) != .blank)
+    for (0..count) |i| end_word_vim(root, &end, kind, i == 0, metrics) catch break;
+    if (word_class_vim(root, &end, kind, metrics) != .blank)
         end.move_right(root, metrics) catch {};
     return .{ .sel = .{ .begin = cursor, .end = end } };
 }
