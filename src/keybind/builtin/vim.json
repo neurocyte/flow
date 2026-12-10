@@ -39,6 +39,7 @@
         "line_numbers": "relative",
         "cursor": "block",
         "selection": "normal",
+        "init_command": ["clear_cursels_meta_vim"],
         "press": [
             ["<Esc>", "cancel"],
             ["<C-[>", "cancel"],
@@ -457,18 +458,16 @@
         "line_numbers": "relative",
         "cursor": "block",
         "selection": "normal",
-        "init_command": ["visual_enable_selection"],
+        "init_command": ["visual_block_enable"],
         "press": [
-            ["<C-b>", "move_scroll_page_up"],
-            ["<C-f>", "move_scroll_page_down"],
-            ["<C-u>", "move_scroll_half_page_up_vim"],
-            ["<C-d>", "move_scroll_half_page_down_vim"],
-            ["j", "add_cursor_down"],
-            ["k", "add_cursor_up"],
-            ["<Down>", "add_cursor_down"],
-            ["<Up>", "add_cursor_up"],
-
-            ["y", ["visual_block_copy"], ["cancel"], ["enter_mode", "normal"]]
+            ["<C-v>", ["visual_cancel"], ["enter_mode", "normal"]],
+            ["y", ["visual_block_copy"], ["cancel"], ["enter_mode", "normal"]],
+            ["x", ["visual_block_cut"], ["enter_mode", "normal"]],
+            ["d", ["visual_block_cut"], ["enter_mode", "normal"]],
+            ["D", ["visual_block_cut_to_end"], ["enter_mode", "normal"]],
+            ["s", ["enter_mode", "insert"], ["visual_block_change"]],
+            ["c", ["enter_mode", "insert"], ["visual_block_change"]],
+            ["C", ["enter_mode", "insert"], ["visual_block_change_to_end"]]
         ]
     },
     "insert": {

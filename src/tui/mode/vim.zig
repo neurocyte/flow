@@ -403,6 +403,11 @@ const cmds_ = struct {
         const ed = mv.get_active_editor() orelse return;
         const root = try ed.buf_root();
         ed.selection_mode = .line;
+        if (try visual_block_to_primary(ed)) |range| {
+            visual_line_set_range(root, ed.get_primary(), range.anchor, range.head, ed.metrics);
+            ed.clamp(ctx.now);
+            return;
+        }
         for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
             const range = if (cursel.selection != null and !is_visual_line(cursel))
                 visual_range_of(root, cursel, ed.metrics)
@@ -419,6 +424,8 @@ const cmds_ = struct {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
+        if (try visual_block_to_primary(ed)) |range|
+            return visual_set_range(root, ed.get_primary(), range.anchor, range.head, ed.metrics);
         for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
             const range = if (is_visual_line(cursel)) visual_line_range_of(cursel) else visual_range_of(root, cursel, ed.metrics);
             cursel.meta = .empty;
@@ -426,6 +433,44 @@ const cmds_ = struct {
         };
     }
     pub const visual_enable_selection_meta: Meta = .{ .description = "Select the character under the cursor (vim visual)" };
+
+    pub fn visual_block_enable(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const root = ed.buf_root() catch return;
+        const primary = ed.get_primary();
+        const range = if (is_visual_line(primary)) visual_line_range_of(primary) else visual_range_of(root, primary, ed.metrics);
+        try visual_block_set(ed, root, range.anchor, range.head);
+        ed.clamp(ctx.now);
+    }
+    pub const visual_block_enable_meta: Meta = .{ .description = "Select a block from the selection (vim visual block)" };
+
+    pub fn clear_cursels_meta_vim(_: *void, _: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        ed.clear_all_cursels_meta();
+    }
+    pub const clear_cursels_meta_vim_meta: Meta = .{ .description = "Clear the visual mode state of all cursors (vim)" };
+
+    pub fn visual_block_cut(_: *void, ctx: Ctx) Result {
+        try visual_block_cut_op(ctx, .cut, .block);
+    }
+    pub const visual_block_cut_meta: Meta = .{ .description = "Cut the block (vim visual block)" };
+
+    pub fn visual_block_cut_to_end(_: *void, ctx: Ctx) Result {
+        try visual_block_cut_op(ctx, .cut, .to_end);
+    }
+    pub const visual_block_cut_to_end_meta: Meta = .{ .description = "Cut from the block to the line ends (vim visual block)" };
+
+    pub fn visual_block_change(_: *void, ctx: Ctx) Result {
+        try visual_block_cut_op(ctx, .change, .block);
+    }
+    pub const visual_block_change_meta: Meta = .{ .description = "Cut the block for a change (vim visual block)" };
+
+    pub fn visual_block_change_to_end(_: *void, ctx: Ctx) Result {
+        try visual_block_cut_op(ctx, .change, .to_end);
+    }
+    pub const visual_block_change_to_end_meta: Meta = .{ .description = "Cut from the block to the line ends for a change (vim visual block)" };
 
     pub fn visual_cancel(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
@@ -465,16 +510,15 @@ const cmds_ = struct {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
+        const range = visual_block_range(ed) orelse return;
+        visual_block_sort(ed);
         try copy_selections(ed);
-        var top_left: ?Cursor = null;
         for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-            const range = visual_range_of(root, cursel, ed.metrics);
-            const row = @min(range.anchor.row, range.head.row);
-            const col = @min(range.anchor.col, range.head.col);
-            top_left = if (top_left) |tl| .{ .row = @min(tl.row, row), .col = @min(tl.col, col) } else .{ .row = row, .col = col };
             cursel.selection = null;
         };
-        if (top_left) |tl| collapse_to(ed.get_primary(), tl);
+        const primary = ed.get_primary();
+        collapse_to(primary, visual_block_top_left(root, range, ed.metrics));
+        move_cursor_off_eol(root, &primary.cursor, ed.metrics);
         ed.clamp(ctx.now);
     }
     pub const visual_block_copy_meta: Meta = .{ .description = "Copy selection and move to its top left corner (vim visual block)" };
@@ -485,7 +529,7 @@ const cmds_ = struct {
     pub const visual_left_meta: Meta = .{ .description = "Extend selection left (vim visual)", .arguments = &.{.integer} };
 
     pub fn visual_right(_: *void, ctx: Ctx) Result {
-        try visual_move(ctx, move_cursor_right_vim);
+        try visual_move(ctx, visual_cursor_right);
     }
     pub const visual_right_meta: Meta = .{ .description = "Extend selection right (vim visual)", .arguments = &.{.integer} };
 
@@ -1457,16 +1501,22 @@ fn visual_scroll(ctx: command.Context, move: Editor.cursor_view_operator_const) 
     const ed = mv.get_active_editor() orelse return;
     const root = try ed.buf_root();
     const screen_cursor = ed.screen_cursor(&ed.get_primary().cursor);
-    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-        const line = is_visual_line(cursel);
-        var range = if (line) visual_line_range_of(cursel) else visual_range_of(root, cursel, ed.metrics);
-        move(root, &range.head, &ed.view, ed.metrics) catch {};
-        if (line)
-            visual_line_set_range(root, cursel, range.anchor, range.head, ed.metrics)
-        else
-            visual_set_range(root, cursel, range.anchor, range.head, ed.metrics);
-    };
-    ed.collapse_cursors();
+    if (visual_block_range(ed)) |range| {
+        var head = range.head;
+        move(root, &head, &ed.view, ed.metrics) catch {};
+        try visual_block_set(ed, root, range.anchor, head);
+    } else {
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            const line = is_visual_line(cursel);
+            var range = if (line) visual_line_range_of(cursel) else visual_range_of(root, cursel, ed.metrics);
+            move(root, &range.head, &ed.view, ed.metrics) catch {};
+            if (line)
+                visual_line_set_range(root, cursel, range.anchor, range.head, ed.metrics)
+            else
+                visual_set_range(root, cursel, range.anchor, range.head, ed.metrics);
+        };
+        ed.collapse_cursors();
+    }
     if (screen_cursor) |cursor| {
         const new_cursor_row = ed.get_primary().cursor.row;
         ed.update_scroll_dest_abs(if (cursor.row > new_cursor_row) 0 else new_cursor_row - cursor.row, ctx.now);
@@ -1792,6 +1842,12 @@ fn move_cursor_long_word_left_vim(root: Buffer.Root, cursor: *Cursor, metrics: B
     try word_move_vim(root, cursor, metrics, .word_left, .long_word, .normal);
 }
 
+// in the visual modes the head can go one past the last character, onto the line end
+fn visual_cursor_right(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    if (is_eol_vim(root, cursor, metrics)) return error.Stop;
+    try cursor.move_right(root, metrics);
+}
+
 fn visual_cursor_word_right(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
     try word_move_vim(root, cursor, metrics, .word_right, .word, .visual);
 }
@@ -1865,6 +1921,110 @@ fn visual_line_set_range(root: Buffer.Root, cursel: *CurSel, anchor: Cursor, hea
     cursel.set_meta_fixed(.{ "vla", anchor.col });
 }
 
+// The block head is the primary cursel. Every cursel of the block holds the anchor in its meta.
+fn visual_block_anchor(cursel: *const CurSel) ?Cursor {
+    var anchor: Cursor = .{};
+    if (!cursel.match_meta(.{ "vbl", cbor.extract(&anchor.row), cbor.extract(&anchor.col) })) return null;
+    anchor.target = anchor.col;
+    return anchor;
+}
+
+fn visual_block_range(ed: *Editor) ?VisualRange {
+    const primary = ed.get_primary();
+    return .{ .anchor = visual_block_anchor(primary) orelse return null, .head = primary.cursor };
+}
+
+const visual_block_eol = std.math.maxInt(u32);
+
+fn visual_block_columns(root: Buffer.Root, range: VisualRange, metrics: Buffer.Metrics) struct { left: usize, right: usize, eol: bool } {
+    const eol = range.head.target == visual_block_eol;
+    const head_col = if (eol) root.line_width(range.head.row, metrics) catch 0 else range.head.col;
+    return .{ .left = @min(range.anchor.col, head_col), .right = @max(range.anchor.col, head_col), .eol = eol };
+}
+
+fn visual_block_top_left(root: Buffer.Root, range: VisualRange, metrics: Buffer.Metrics) Cursor {
+    return .{ .row = @min(range.anchor.row, range.head.row), .col = visual_block_columns(root, range, metrics).left };
+}
+
+fn visual_block_set(ed: *Editor, root: Buffer.Root, anchor: Cursor, head: Cursor) error{OutOfMemory}!void {
+    const cols = visual_block_columns(root, .{ .anchor = anchor, .head = head }, ed.metrics);
+    ed.cursels.clearRetainingCapacity();
+    var row = anchor.row;
+    while (true) : (row = if (head.row > row) row + 1 else row - 1) {
+        const width = root.line_width(row, ed.metrics) catch 0;
+        var begin: Cursor = .{ .row = row, .col = @min(cols.left, width) };
+        var end: Cursor = .{ .row = row, .col = @min(cols.right, width) };
+        if (cols.eol) end.col = width else if (end.col < width) end.move_right(root, ed.metrics) catch {};
+        begin.target = begin.col;
+        end.target = end.col;
+        var cursel: CurSel = .{ .selection = .{ .begin = begin, .end = end } };
+        cursel.cursor = if (row == head.row) head else .{ .row = row, .col = @min(head.col, width), .target = head.target };
+        cursel.set_meta_fixed(.{ "vbl", anchor.row, anchor.col });
+        (try ed.cursels.addOne(ed.allocator)).* = cursel;
+        if (row == head.row) break;
+    }
+}
+
+// Leaves only the head of a block, without selection, and returns the block range.
+fn visual_block_to_primary(ed: *Editor) error{OutOfMemory}!?VisualRange {
+    const range = visual_block_range(ed) orelse return null;
+    var primary = ed.get_primary().*;
+    primary.meta = .empty;
+    primary.selection = null;
+    ed.cursels.clearRetainingCapacity();
+    (try ed.cursels.addOne(ed.allocator)).* = primary;
+    return range;
+}
+
+fn visual_block_sort(ed: *Editor) void {
+    std.mem.sort(?CurSel, ed.cursels.items, {}, struct {
+        fn less(_: void, a: ?CurSel, b: ?CurSel) bool {
+            const a_row = if (a) |c| c.cursor.row else 0;
+            const b_row = if (b) |c| c.cursor.row else 0;
+            return a_row < b_row;
+        }
+    }.less);
+}
+
+const VisualBlockCutRange = enum { block, to_end };
+
+fn visual_block_cut_op(ctx: command.Context, op: ChangeOp, cut_range: VisualBlockCutRange) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    var range = visual_block_range(ed) orelse return;
+    if (cut_range == .to_end) {
+        range.head.move_end(root, ed.metrics);
+        try visual_block_set(ed, root, range.anchor, range.head);
+    }
+    const top_left = visual_block_top_left(root, range, ed.metrics);
+    visual_block_sort(ed);
+    // rows that end before the block are not changed, but one cursor stays
+    var i: usize = 0;
+    while (i < ed.cursels.items.len and ed.cursels.items.len > 1) {
+        const sel = if (ed.cursels.items[i]) |c| c.selection else null;
+        if (sel == null or sel.?.empty()) {
+            _ = ed.cursels.orderedRemove(i);
+        } else i += 1;
+    }
+    const primary_sel = ed.get_primary().selection;
+    if (primary_sel != null and primary_sel.?.empty()) {
+        ed.get_primary().selection = null;
+    } else {
+        ed.cut_forward_internal(ctx) catch {};
+    }
+    if (op == .change) return;
+    var primary = ed.get_primary().*;
+    primary.selection = null;
+    primary.cursor = top_left;
+    ed.cursels.clearRetainingCapacity();
+    (try ed.cursels.addOne(ed.allocator)).* = primary;
+    const new_root = try ed.buf_root();
+    move_cursor_off_eol(new_root, &ed.get_primary().cursor, ed.metrics);
+    ed.get_primary().cursor.target = ed.get_primary().cursor.col;
+    ed.clamp(ctx.now);
+}
+
 fn visual_cursor_to_head(ed: *Editor, root: Buffer.Root) void {
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
         if (cursel.selection != null) {
@@ -1878,6 +2038,12 @@ fn visual_move(ctx: command.Context, move: Editor.cursor_operator_const) command
     const root = try ed.buf_root();
     var repeat: usize = 1;
     _ = ctx.args.match(.{tp.extract(&repeat)}) catch false;
+    if (visual_block_range(ed)) |range| {
+        var head = range.head;
+        for (0..repeat) |_| move(root, &head, ed.metrics) catch break;
+        try visual_block_set(ed, root, range.anchor, head);
+        return ed.clamp(ctx.now);
+    }
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
         const line = is_visual_line(cursel);
         var range = if (line) visual_line_range_of(cursel) else visual_range_of(root, cursel, ed.metrics);
@@ -1895,6 +2061,12 @@ fn visual_move_arg(ctx: command.Context, move: Editor.cursor_operator_const_arg)
     const mv = tui.mainview() orelse return;
     const ed = mv.get_active_editor() orelse return;
     const root = try ed.buf_root();
+    if (visual_block_range(ed)) |range| {
+        var head = range.head;
+        move(root, &head, ctx, ed.metrics) catch {};
+        try visual_block_set(ed, root, range.anchor, head);
+        return ed.clamp(ctx.now);
+    }
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
         const line = is_visual_line(cursel);
         var range = if (line) visual_line_range_of(cursel) else visual_range_of(root, cursel, ed.metrics);
