@@ -248,6 +248,28 @@ test "delete_bytes2" {
     try check_line(buffer, 4, "ropes");
 }
 
+test "delete_bytes: nothing at a line end" {
+    const now = std.Io.Clock.real.now(std.testing.io);
+    const doc: []const u8 =
+        \\All your
+        \\ropes
+        \\are belong to
+        \\us!
+    ;
+    var eol_mode: Buffer.EolMode = .lf;
+    var sanitized: bool = false;
+    const buffer = try Buffer.create(a, now);
+    defer buffer.deinit();
+    buffer.update(try buffer.load_from_string(doc, &eol_mode, &sanitized), now);
+
+    buffer.update(try buffer.root.delete_bytes(1, try buffer.root.line_width(1, metrics()), 0, buffer.allocator, metrics()), now);
+
+    try check_line(buffer, 0, "All your");
+    try check_line(buffer, 1, "ropes");
+    try check_line(buffer, 2, "are belong to");
+    try std.testing.expectEqual(4, buffer.root.lines());
+}
+
 test "delete_bytes_with_tab_issue83" {
     const now = std.Io.Clock.real.now(std.testing.io);
     const doc: []const u8 =
