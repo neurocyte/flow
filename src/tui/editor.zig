@@ -10474,6 +10474,7 @@ pub const EditorWidget = struct {
             self.last_btn_y = y_;
             self.last_btn_x = x_;
         }
+        const mouse = tui.get_mouse_commands();
         if (self.last_btn == .left) {
             const click_time_ms = root_mod.get_now().toMilliseconds() - self.last_btn_time_ms;
             if (click_time_ms <= double_click_time_ms and
@@ -10482,22 +10483,30 @@ pub const EditorWidget = struct {
             {
                 if (self.last_btn_count == 2) {
                     self.last_btn_count = 3;
+                    if (mouse.triple_click) |name| return run_mouse_command(name, y_, x_, actions);
                     try self.editor.primary_triple_click(y_, x_);
                     return;
                 }
                 self.last_btn_count = 2;
+                if (mouse.double_click) |name| return run_mouse_command(name, y_, x_, actions);
                 try self.editor.primary_double_click(y_, x_);
                 return;
             }
         }
         self.last_btn_count = 1;
+        if (mouse.click) |name| return run_mouse_command(name, y_, x_, actions);
         try self.editor.primary_click(y_, x_, actions);
         return;
     }
 
     fn mouse_drag_button1(self: *Self, coord: MouseEvent.Coord) Result {
         const y_, const x_ = self.mouse_pos_abs(coord);
+        if (tui.get_mouse_commands().drag) |name| return run_mouse_command(name, y_, x_, .{});
         self.editor.primary_drag(y_, x_, root_mod.get_now());
+    }
+
+    fn run_mouse_command(name: []const u8, y: c_int, x: c_int, actions: tui.MouseActions) Result {
+        return command.executeName(name, command.fmt(.{ y, x, actions.alt_click, actions.jump }));
     }
 
     fn mouse_click_button2(self: *Self, coord: MouseEvent.Coord, actions: tui.MouseActions) Result {

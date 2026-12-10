@@ -4233,6 +4233,13 @@ pub fn is_cursor_beam() bool {
     };
 }
 
+pub fn get_mouse_commands() keybind.MouseCommands {
+    const self = current();
+    if (self.input_mode_outer_) |*mode| return mode.mouse;
+    if (self.input_mode_) |*mode| return mode.mouse;
+    return .{};
+}
+
 pub fn get_selection_style() @import("Buffer").Selection.Style {
     return if (current().input_mode_) |mode| mode.selection_style else .normal;
 }
