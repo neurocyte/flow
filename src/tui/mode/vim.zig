@@ -414,12 +414,12 @@ const cmds_ = struct {
     pub const visual_right_meta: Meta = .{ .description = "Extend selection right (vim visual)", .arguments = &.{.integer} };
 
     pub fn visual_up(_: *void, ctx: Ctx) Result {
-        try visual_move(ctx, move_cursor_up_vim);
+        try visual_move(ctx, move_cursor_up_visual);
     }
     pub const visual_up_meta: Meta = .{ .description = "Extend selection up (vim visual)", .arguments = &.{.integer} };
 
     pub fn visual_down(_: *void, ctx: Ctx) Result {
-        try visual_move(ctx, move_cursor_down_vim);
+        try visual_move(ctx, move_cursor_down_visual);
     }
     pub const visual_down_meta: Meta = .{ .description = "Extend selection down (vim visual)", .arguments = &.{.integer} };
 
@@ -1338,8 +1338,18 @@ fn move_cursor_up_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metric
 }
 
 fn move_cursor_down_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    if (cursor.row >= last_line_vim(root, metrics)) return error.Stop;
     try cursor.move_down(root, metrics);
     if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
+}
+
+fn move_cursor_up_visual(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try cursor.move_up(root, metrics);
+}
+
+fn move_cursor_down_visual(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    if (cursor.row >= last_line_vim(root, metrics)) return error.Stop;
+    try cursor.move_down(root, metrics);
 }
 
 fn move_scroll_half_page(ctx: command.Context, direction: enum { up, down }) command.Result {
@@ -1538,10 +1548,14 @@ fn visual_range_of(root: Buffer.Root, cursel: *const CurSel, metrics: Buffer.Met
 
 fn visual_set_range(root: Buffer.Root, cursel: *CurSel, anchor: Cursor, head: Cursor, metrics: Buffer.Metrics) void {
     var sel: Selection = .{ .begin = anchor, .end = head };
-    if (anchor.right_of(head))
-        sel.begin.move_right(root, metrics) catch {}
-    else
-        sel.end.move_right(root, metrics) catch {};
+    const edge = if (anchor.right_of(head)) &sel.begin else &sel.end;
+    edge.move_right(root, metrics) catch {};
+    // the final newline of the buffer is never part of a visual selection
+    const last = last_line_vim(root, metrics);
+    if (edge.row > last) {
+        edge.* = .{ .row = last, .col = 0 };
+        edge.move_end(root, metrics);
+    }
     cursel.selection = sel;
     cursel.cursor = head;
 }
