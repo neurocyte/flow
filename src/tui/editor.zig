@@ -7910,10 +7910,10 @@ pub const Editor = struct {
             self.clamp(ctx.now);
         } else if (ctx.args.match(.{ tp.extract(&query), tp.extract(&match_type) }) catch false) {
             try self.find_in_buffer(query, match_type, find_mode, ctx);
-            self.clamp(ctx.now);
+            if (match_type != .auto_find) self.clamp(ctx.now);
         } else if (ctx.args.match(.{ tp.extract(&query), tp.extract(&match_type), tp.extract(&find_mode) }) catch false) {
             try self.find_in_buffer(query, match_type, find_mode, ctx);
-            self.clamp(ctx.now);
+            if (match_type != .auto_find) self.clamp(ctx.now);
         } else return error.InvalidFindQueryArgument;
     }
     pub const find_query_meta: Meta = .{ .arguments = &.{.string} };
