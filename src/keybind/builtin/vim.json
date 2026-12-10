@@ -40,6 +40,10 @@
         "cursor": "block",
         "selection": "normal",
         "init_command": ["clear_cursels_meta_vim"],
+        "mouse_click": "mouse_click_vim",
+        "mouse_double_click": "mouse_double_click_vim",
+        "mouse_triple_click": "mouse_triple_click_vim",
+        "mouse_drag": "mouse_drag_vim",
         "press": [
             ["<Esc>", "cancel"],
             ["<C-[>", "cancel"],
@@ -338,6 +342,10 @@
         "cursor": "block",
         "selection": "normal",
         "init_command": ["visual_enable_selection"],
+        "mouse_click": "mouse_click_vim",
+        "mouse_double_click": "mouse_double_click_vim",
+        "mouse_triple_click": "mouse_triple_click_vim",
+        "mouse_drag": "mouse_drag_vim",
         "press": [
             ["<Esc>", ["visual_cancel"], ["enter_mode", "normal"]],
             ["<C-[>", ["visual_cancel"], ["enter_mode", "normal"]],
@@ -451,6 +459,10 @@
         "line_numbers": "relative",
         "cursor": "block",
         "selection": "normal",
+        "mouse_click": "mouse_click_vim",
+        "mouse_double_click": "mouse_double_click_vim",
+        "mouse_triple_click": "mouse_triple_click_vim",
+        "mouse_drag": "mouse_drag_vim",
         "press": [
             ["<Esc>", ["visual_cancel"], ["enter_mode", "normal"]],
             ["<C-[>", ["visual_cancel"], ["enter_mode", "normal"]],
@@ -536,6 +548,10 @@
         "cursor": "block",
         "selection": "normal",
         "init_command": ["visual_block_enable"],
+        "mouse_click": "mouse_click_vim",
+        "mouse_double_click": "mouse_double_click_vim",
+        "mouse_triple_click": "mouse_triple_click_vim",
+        "mouse_drag": "mouse_drag_vim",
         "press": [
             ["<C-v>", ["visual_cancel"], ["enter_mode", "normal"]],
             ["y", ["visual_block_copy"], ["cancel"], ["enter_mode", "normal"]],

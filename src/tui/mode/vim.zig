@@ -22,7 +22,6 @@ pub fn init() !void {
 }
 
 pub fn deinit() void {
-    if (visual_areas_allocator) |allocator| visual_areas.deinit(allocator);
     commands.deinit();
 }
 
@@ -1341,13 +1340,87 @@ const cmds_ = struct {
     pub fn visual_reselect_vim(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
-        const key = visual_area_key(ed) orelse return;
-        const areas = visual_areas.get(key) orelse return;
+        const stored = visual_areas_of(ed) orelse return;
+        const areas = stored.*;
         if (current_visual_area(ed) == null) return select_visual_area(ed, ctx, areas.live orelse return);
         try select_visual_area(ed, ctx, areas.previous orelse return);
-        if (visual_areas.getPtr(key)) |stored| stored.previous = areas.live;
+        stored.previous = areas.live;
     }
     pub const visual_reselect_vim_meta: Meta = .{ .description = "Select the previous visual area again (vim)" };
+
+    pub fn mouse_click_vim(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const click = try mouse_args(ctx);
+        const visual = ed.get_primary().selection != null;
+        mouse_drag_unit = .char;
+        try ed.primary_click(click.y, click.x, .{ .alt_click = click.alt_click, .jump = click.jump });
+        if (visual) try cmd("enter_mode", command.fmt(.{"normal"}));
+        const root = try ed.buf_root();
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            move_cursor_off_eol(root, &cursel.cursor, ed.metrics);
+            cursel.cursor.target = cursel.cursor.col;
+        };
+    }
+    pub const mouse_click_vim_meta: Meta = .{ .arguments = &.{ .integer, .integer, .boolean, .boolean } };
+
+    pub fn mouse_double_click_vim(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const click = try mouse_args(ctx);
+        const root = try ed.buf_root();
+        const pos = mouse_pos(ed, root, click) orelse return;
+        mouse_word = word_bounds_vim(root, pos, ed.metrics);
+        mouse_drag_unit = .word;
+        try enter_visual_for_mouse(ed, "visual", pos);
+        visual_set_range(root, ed.get_primary(), mouse_word.anchor, mouse_word.head, ed.metrics);
+        ed.clamp(ctx.now);
+    }
+    pub const mouse_double_click_vim_meta: Meta = .{ .arguments = &.{ .integer, .integer, .boolean, .boolean } };
+
+    pub fn mouse_triple_click_vim(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const click = try mouse_args(ctx);
+        const root = try ed.buf_root();
+        const pos = mouse_pos(ed, root, click) orelse return;
+        mouse_line_row = pos.row;
+        mouse_drag_unit = .line;
+        try enter_visual_for_mouse(ed, "visual line", pos);
+        ed.selection_mode = .line;
+        visual_line_set_range(root, ed.get_primary(), pos, pos, ed.metrics);
+        ed.clamp(ctx.now);
+    }
+    pub const mouse_triple_click_vim_meta: Meta = .{ .arguments = &.{ .integer, .integer, .boolean, .boolean } };
+
+    pub fn mouse_drag_vim(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const drag = try mouse_args(ctx);
+        const root = try ed.buf_root();
+        const pos = mouse_pos(ed, root, .{ .y = @max(drag.y, 0), .x = @max(drag.x, 0) }) orelse return;
+        switch (mouse_drag_unit) {
+            .char => {
+                const primary = ed.get_primary();
+                const anchor = if (primary.selection == null) blk: {
+                    const anchor = primary.cursor;
+                    try cmd("enter_mode", command.fmt(.{"visual"}));
+                    break :blk anchor;
+                } else visual_range_of(root, primary, ed.metrics).anchor;
+                visual_set_range(root, ed.get_primary(), anchor, pos, ed.metrics);
+            },
+            .word => {
+                const word = word_bounds_vim(root, pos, ed.metrics);
+                if (pos.right_of(mouse_word.anchor) or pos.eql(mouse_word.anchor))
+                    visual_set_range(root, ed.get_primary(), mouse_word.anchor, if (word.head.right_of(mouse_word.head)) word.head else mouse_word.head, ed.metrics)
+                else
+                    visual_set_range(root, ed.get_primary(), mouse_word.head, word.anchor, ed.metrics);
+            },
+            .line => visual_line_set_range(root, ed.get_primary(), .{ .row = mouse_line_row }, pos, ed.metrics),
+        }
+        ed.clamp(ctx.now);
+    }
+    pub const mouse_drag_vim_meta: Meta = .{ .arguments = &.{ .integer, .integer, .boolean, .boolean } };
 
     pub fn replace_char_input_vim(_: *void, ctx: Ctx) Result {
         var mode_name: []const u8 = undefined;
@@ -1383,9 +1456,8 @@ const cmds_ = struct {
 const VisualMode = enum { char, line, block };
 const VisualArea = struct { mode: VisualMode, anchor: Cursor, head: Cursor };
 
-const VisualAreas = struct { live: ?VisualArea = null, previous: ?VisualArea = null };
-var visual_areas: std.AutoHashMapUnmanaged(u64, VisualAreas) = .empty;
-var visual_areas_allocator: ?Allocator = null;
+const VisualAreas = struct { key: u64 = 0, live: ?VisualArea = null, previous: ?VisualArea = null };
+var visual_areas: [16]VisualAreas = @splat(.{});
 
 fn visual_area_key(ed: *const Editor) ?u64 {
     return std.hash.Wyhash.hash(0, ed.file_path orelse return null);
@@ -1393,10 +1465,15 @@ fn visual_area_key(ed: *const Editor) ?u64 {
 
 fn visual_areas_of(ed: *Editor) ?*VisualAreas {
     const key = visual_area_key(ed) orelse return null;
-    if (visual_areas_allocator == null) visual_areas_allocator = ed.allocator;
-    const entry = visual_areas.getOrPut(visual_areas_allocator.?, key) catch return null;
-    if (!entry.found_existing) entry.value_ptr.* = .{};
-    return entry.value_ptr;
+    var idx: usize = visual_areas.len - 1;
+    for (visual_areas, 0..) |areas, i| if (areas.key == key) {
+        idx = i;
+        break;
+    };
+    const found = visual_areas[idx];
+    std.mem.copyBackwards(VisualAreas, visual_areas[1 .. idx + 1], visual_areas[0..idx]);
+    visual_areas[0] = if (found.key == key) found else .{ .key = key };
+    return &visual_areas[0];
 }
 
 fn record_visual_area(mode: VisualMode, anchor: Cursor, head: Cursor) void {
@@ -1456,6 +1533,45 @@ fn select_visual_area(ed: *Editor, ctx: command.Context, area: VisualArea) comma
         },
     }
     ed.clamp(ctx.now);
+}
+
+const MouseArgs = struct { y: c_int, x: c_int, alt_click: bool = false, jump: bool = false };
+
+var mouse_drag_unit: enum { char, word, line } = .char;
+var mouse_word: VisualRange = .{ .anchor = .{}, .head = .{} };
+var mouse_line_row: usize = 0;
+
+fn mouse_args(ctx: command.Context) !MouseArgs {
+    var args: MouseArgs = .{ .y = 0, .x = 0 };
+    if (!try ctx.args.match(.{ tp.extract(&args.y), tp.extract(&args.x), tp.extract(&args.alt_click), tp.extract(&args.jump) }))
+        return error.InvalidMouseArgument;
+    return args;
+}
+
+fn mouse_pos(ed: *Editor, root: Buffer.Root, args: MouseArgs) ?Cursor {
+    if (args.y < 0 or args.x < 0) return null;
+    var pos: Cursor = .{};
+    pos.move_abs(root, &ed.view, @intCast(args.y), @intCast(args.x), ed.metrics) catch return null;
+    move_cursor_off_eol(root, &pos, ed.metrics);
+    pos.target = pos.col;
+    return pos;
+}
+
+fn word_bounds_vim(root: Buffer.Root, pos: Cursor, metrics: Buffer.Metrics) VisualRange {
+    var cursel: CurSel = .{ .cursor = pos };
+    select_word_textobject(root, &cursel, metrics, .inside) catch return .{ .anchor = pos, .head = pos };
+    const sel = cursel.selection orelse return .{ .anchor = pos, .head = pos };
+    var last = sel.end;
+    if (!last.eql(sel.begin)) last.move_left(root, metrics) catch {};
+    return .{ .anchor = sel.begin, .head = last };
+}
+
+fn enter_visual_for_mouse(ed: *Editor, mode: []const u8, pos: Cursor) command.Result {
+    ed.cancel_all_selections();
+    const primary = ed.get_primary();
+    primary.selection = null;
+    primary.cursor = pos;
+    try cmd("enter_mode", command.fmt(.{mode}));
 }
 
 const ReplaceMode = enum { normal, visual };
