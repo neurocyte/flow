@@ -245,6 +245,39 @@ const cmds_ = struct {
     }
     pub const cut_forward_vim_meta: Meta = .{ .description = "Cut [count] characters under the cursor, not past the line end (vim)", .arguments = &.{.integer} };
 
+    pub fn cut_backward_vim(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        var count: usize = 1;
+        _ = ctx.args.match(.{tp.extract(&count)}) catch false;
+        const any_chars = for (ed.cursels.items) |cursel_| {
+            if (cursel_) |cursel| if (cursel.cursor.col > 0) break true;
+        } else false;
+        if (!any_chars) return;
+        const b = try ed.buf_for_update();
+        var root = b.root;
+        const clipboard = tui.clipboard();
+        clipboard.start_group();
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            cursel.selection = null;
+            if (cursel.cursor.col == 0) continue;
+            var begin = cursel.cursor;
+            for (0..@max(count, 1)) |_| {
+                if (begin.col == 0) break;
+                begin.move_left(root, ed.metrics) catch break;
+            }
+            cursel.selection = .{ .begin = begin, .end = cursel.cursor };
+            const cut_text, root = try ed.cut_selection(root, cursel, clipboard.allocator);
+            clipboard.add_chunk(cut_text);
+        };
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            cursel.cursor.target = cursel.cursor.col;
+        };
+        try ed.update_buf(root, ctx.now);
+        ed.clamp(ctx.now);
+    }
+    pub const cut_backward_vim_meta: Meta = .{ .description = "Cut [count] characters before the cursor, not past the line start (vim)", .arguments = &.{.integer} };
+
     pub fn move_buffer_end_vim(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;

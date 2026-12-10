@@ -107,7 +107,7 @@
             ["O", ["enter_mode", "insert"], ["smart_insert_line_before"]],
 
             ["x", "cut_forward_vim"],
-            ["X", "cut_forward_internal"],
+            ["X", "cut_backward_vim"],
             ["s", ["cut_forward_internal"], ["enter_mode", "insert"]],
             ["~", "switch_case"],
             ["J", "join_next_line"],
