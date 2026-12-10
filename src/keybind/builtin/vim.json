@@ -486,9 +486,9 @@
         "init_command": ["pause_undo_history_vim"],
         "deinit_command": ["resume_undo_history"],
         "press": [
-            ["<Esc>", ["move_left_vim"], ["enter_mode", "normal"]],
-            ["<C-[>", ["move_left_vim"], ["enter_mode", "normal"]],
-            ["<C-c>", ["move_left_vim"], ["enter_mode", "normal"]],
+            ["<Esc>", ["exit_insert_vim"], ["enter_mode", "normal"]],
+            ["<C-[>", ["exit_insert_vim"], ["enter_mode", "normal"]],
+            ["<C-c>", ["exit_insert_vim"], ["enter_mode", "normal"]],
             ["<C-s>", "save_file"],
 
             ["<Del>", "delete_forward"],

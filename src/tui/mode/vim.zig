@@ -169,6 +169,14 @@ const cmds_ = struct {
     }
     pub const move_left_vim_meta: Meta = .{ .description = "Move cursor left (vim)", .arguments = &.{.integer} };
 
+    pub fn exit_insert_vim(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        if (try visual_block_insert_exit(ed, ctx)) return ed.clamp(ctx.now);
+        try move_cursors(ctx, move_cursor_left_vim);
+    }
+    pub const exit_insert_vim_meta: Meta = .{ .description = "Move the cursor for the end of insert mode (vim)" };
+
     pub fn move_right_vim(_: *void, ctx: Ctx) Result {
         try move_cursors(ctx, move_cursor_right_vim);
     }
@@ -2060,7 +2068,10 @@ fn visual_block_cut_op(ctx: command.Context, op: ChangeOp, cut_range: VisualBloc
     } else {
         ed.cut_forward_internal(ctx) catch {};
     }
-    if (op == .change) return;
+    if (op == .change) {
+        visual_block_sort(ed);
+        return visual_block_insert_mark(ed, .change, top_left.col);
+    }
     var primary = ed.get_primary().*;
     primary.selection = null;
     primary.cursor = top_left;
@@ -2101,13 +2112,69 @@ fn visual_block_insert_at(ctx: command.Context, side: enum { left, right }) comm
             defer ed.allocator.free(pad);
             @memset(pad, ' ');
             root = try ed.insert(root, cursel, pad, b.allocator);
+            cursel.set_meta_fixed(.{ "vbp", width });
         };
         try ed.update_buf(root, ctx.now);
     }
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
         cursel.cursor.target = cursel.cursor.col;
     };
+    visual_block_insert_mark(ed, switch (side) {
+        .left => .insert,
+        .right => .append,
+    }, cols.left);
     ed.clamp(ctx.now);
+}
+
+const VisualBlockInsert = enum(u8) { insert, append, change };
+
+fn visual_block_insert_mark(ed: *Editor, kind: VisualBlockInsert, left: usize) void {
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const padded_from = visual_block_padded_from(cursel) orelse cursel.cursor.col;
+        cursel.set_meta_fixed(.{ "vbx", @backingInt(kind), cursel.cursor.row, cursel.cursor.col, left, padded_from });
+        return;
+    };
+}
+
+fn visual_block_padded_from(cursel: *const CurSel) ?usize {
+    var width: usize = 0;
+    if (cursel.match_meta(.{ "vbp", cbor.extract(&width) })) return width;
+    var padded_from: usize = 0;
+    if (cursel.match_meta(.{ "vbx", cbor.any, cbor.any, cbor.any, cbor.any, cbor.extract(&padded_from) })) return padded_from;
+    return null;
+}
+
+fn visual_block_remove_padding(ed: *Editor, ctx: command.Context) command.Result {
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const width = visual_block_padded_from(cursel) orelse continue;
+        if (width >= cursel.cursor.col) continue;
+        cursel.selection = .{ .begin = .{ .row = cursel.cursor.row, .col = width }, .end = cursel.cursor };
+        root = try ed.delete_selection(root, cursel, b.allocator);
+    };
+    try ed.update_buf(root, ctx.now);
+}
+
+fn visual_block_insert_exit(ed: *Editor, ctx: command.Context) !bool {
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        var kind: u8 = 0;
+        var row: usize = 0;
+        var col: usize = 0;
+        var left: usize = 0;
+        if (!cursel.match_meta(.{ "vbx", cbor.extract(&kind), cbor.extract(&row), cbor.extract(&col), cbor.extract(&left), cbor.any })) continue;
+        const typed = cursel.cursor.row != row or cursel.cursor.col != col;
+        if (kind == @backingInt(VisualBlockInsert.append) and !typed) try visual_block_remove_padding(ed, ctx);
+        var kept = cursel.*;
+        kept.meta = .empty;
+        ed.cursels.clearRetainingCapacity();
+        (try ed.cursels.addOne(ed.allocator)).* = kept;
+        const primary = ed.get_primary();
+        if (kind == @backingInt(VisualBlockInsert.change) or !typed) return false;
+        collapse_to(primary, .{ .row = row, .col = left });
+        return true;
+    };
+    return false;
 }
 
 fn visual_cursor_to_head(ed: *Editor, root: Buffer.Root) void {
