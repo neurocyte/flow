@@ -345,6 +345,8 @@
             ["gc", "toggle_comment"],
             ["~", "switch_case"],
             ["J", "join_next_line"],
+            ["o", "visual_swap_ends"],
+            ["O", "visual_swap_ends"],
 
             ["p", ["paste_internal_vim_replace"], ["enter_mode", "normal"]],
             ["P", ["paste_internal_vim_replace_keep"], ["enter_mode", "normal"]],
@@ -385,6 +387,8 @@
             ["<C-[>", ["visual_cancel"], ["enter_mode", "normal"]],
             ["<C-c>", ["visual_cancel"], ["enter_mode", "normal"]],
             ["V", ["visual_cancel"], ["enter_mode", "normal"]],
+            ["o", "visual_swap_ends"],
+            ["O", "visual_swap_ends"],
             ["v", "enter_mode", "visual"],
 
             ["h", "visual_left"],
@@ -467,7 +471,10 @@
             ["D", ["visual_block_cut_to_end"], ["enter_mode", "normal"]],
             ["s", ["enter_mode", "insert"], ["visual_block_change"]],
             ["c", ["enter_mode", "insert"], ["visual_block_change"]],
-            ["C", ["enter_mode", "insert"], ["visual_block_change_to_end"]]
+            ["C", ["enter_mode", "insert"], ["visual_block_change_to_end"]],
+            ["O", "visual_block_swap_columns"],
+            ["I", ["enter_mode", "insert"], ["visual_block_insert"]],
+            ["A", ["enter_mode", "insert"], ["visual_block_append"]]
         ]
     },
     "insert": {

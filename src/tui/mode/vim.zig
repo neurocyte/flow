@@ -452,6 +452,49 @@ const cmds_ = struct {
     }
     pub const clear_cursels_meta_vim_meta: Meta = .{ .description = "Clear the visual mode state of all cursors (vim)" };
 
+    pub fn visual_swap_ends(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const root = try ed.buf_root();
+        if (visual_block_range(ed)) |range| {
+            try visual_block_set(ed, root, range.head, range.anchor);
+            return ed.clamp(ctx.now);
+        }
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            if (is_visual_line(cursel)) {
+                const range = visual_line_range_of(cursel);
+                visual_line_set_range(root, cursel, range.head, range.anchor, ed.metrics);
+            } else {
+                const range = visual_range_of(root, cursel, ed.metrics);
+                visual_set_range(root, cursel, range.head, range.anchor, ed.metrics);
+            }
+        };
+        ed.clamp(ctx.now);
+    }
+    pub const visual_swap_ends_meta: Meta = .{ .description = "Swap the anchor and the head of the selection (vim visual)" };
+
+    pub fn visual_block_swap_columns(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const root = try ed.buf_root();
+        const range = visual_block_range(ed) orelse return;
+        const cols = visual_block_columns(root, range, ed.metrics);
+        const head_col = if (cols.eol) root.line_width(range.head.row, ed.metrics) catch 0 else range.head.col;
+        try visual_block_set(ed, root, .{ .row = range.anchor.row, .col = head_col, .target = head_col }, .{ .row = range.head.row, .col = range.anchor.col, .target = range.anchor.col });
+        ed.clamp(ctx.now);
+    }
+    pub const visual_block_swap_columns_meta: Meta = .{ .description = "Swap the columns of the anchor and the head (vim visual block)" };
+
+    pub fn visual_block_insert(_: *void, ctx: Ctx) Result {
+        try visual_block_insert_at(ctx, .left);
+    }
+    pub const visual_block_insert_meta: Meta = .{ .description = "Insert before the block on every row (vim visual block)" };
+
+    pub fn visual_block_append(_: *void, ctx: Ctx) Result {
+        try visual_block_insert_at(ctx, .right);
+    }
+    pub const visual_block_append_meta: Meta = .{ .description = "Append after the block on every row (vim visual block)" };
+
     pub fn visual_block_cut(_: *void, ctx: Ctx) Result {
         try visual_block_cut_op(ctx, .cut, .block);
     }
@@ -2003,7 +2046,11 @@ fn visual_block_cut_op(ctx: command.Context, op: ChangeOp, cut_range: VisualBloc
     var i: usize = 0;
     while (i < ed.cursels.items.len and ed.cursels.items.len > 1) {
         const sel = if (ed.cursels.items[i]) |c| c.selection else null;
-        if (sel == null or sel.?.empty()) {
+        const skip = if (sel) |sel_| switch (op) {
+            .cut => sel_.empty(),
+            .change => sel_.begin.col < top_left.col,
+        } else true;
+        if (skip) {
             _ = ed.cursels.orderedRemove(i);
         } else i += 1;
     }
@@ -2022,6 +2069,44 @@ fn visual_block_cut_op(ctx: command.Context, op: ChangeOp, cut_range: VisualBloc
     const new_root = try ed.buf_root();
     move_cursor_off_eol(new_root, &ed.get_primary().cursor, ed.metrics);
     ed.get_primary().cursor.target = ed.get_primary().cursor.col;
+    ed.clamp(ctx.now);
+}
+
+fn visual_block_insert_at(ctx: command.Context, side: enum { left, right }) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    const range = visual_block_range(ed) orelse return;
+    const cols = visual_block_columns(root, range, ed.metrics);
+    const top_row = @min(range.anchor.row, range.head.row);
+    const bottom_row = @max(range.anchor.row, range.head.row);
+    ed.cursels.clearRetainingCapacity();
+    for (top_row..bottom_row + 1) |row| {
+        const width = root.line_width(row, ed.metrics) catch 0;
+        const col = switch (side) {
+            .left => if (width >= cols.left) cols.left else continue,
+            .right => if (cols.eol) width else cols.right + 1,
+        };
+        (try ed.cursels.addOne(ed.allocator)).* = .{ .cursor = .{ .row = row, .col = @min(col, width), .target = col } };
+    }
+    if (ed.cursels.items.len == 0)
+        (try ed.cursels.addOne(ed.allocator)).* = .{ .cursor = .{ .row = top_row, .col = cols.left, .target = cols.left } };
+    if (side == .right and !cols.eol) {
+        // pad the rows that end before the block with spaces
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            const width = root.line_width(cursel.cursor.row, ed.metrics) catch 0;
+            if (width >= cursel.cursor.target) continue;
+            const pad = try ed.allocator.alloc(u8, cursel.cursor.target - width);
+            defer ed.allocator.free(pad);
+            @memset(pad, ' ');
+            root = try ed.insert(root, cursel, pad, b.allocator);
+        };
+        try ed.update_buf(root, ctx.now);
+    }
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        cursel.cursor.target = cursel.cursor.col;
+    };
     ed.clamp(ctx.now);
 }
 
