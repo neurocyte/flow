@@ -3377,6 +3377,7 @@ pub const Editor = struct {
 
     fn clamp_abs_offset(self: *Self, abs: bool, offset: usize, now: std.Io.Timestamp) void {
         var dest: View = self.view;
+        if (self.scroll_anim.animating()) dest.row = self.scroll_anim.dest().cell;
         dest.clamp_offset(&self.get_primary().cursor, abs, offset);
         self.update_scroll_dest_abs(dest.row, now);
         if (dest.col != self.view.col) self.hscroll_anim.jump_to(.at(dest.col));
