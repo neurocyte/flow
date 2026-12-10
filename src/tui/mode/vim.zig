@@ -292,6 +292,16 @@ const cmds_ = struct {
     }
     pub const move_word_right_end_vim_meta: Meta = .{ .description = "Move cursor right by end of word (vim)", .arguments = &.{.integer} };
 
+    pub fn move_long_word_left_vim(_: *void, ctx: Ctx) Result {
+        try move_cursors(ctx, move_cursor_long_word_left_vim);
+    }
+    pub const move_long_word_left_vim_meta: Meta = .{ .description = "Move cursor left by WORD (vim)", .arguments = &.{.integer} };
+
+    pub fn move_long_word_right_vim(_: *void, ctx: Ctx) Result {
+        try move_cursors(ctx, move_cursor_long_word_right_vim);
+    }
+    pub const move_long_word_right_vim_meta: Meta = .{ .description = "Move cursor right by WORD (vim)", .arguments = &.{.integer} };
+
     pub fn pause_undo_history_vim(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
@@ -315,7 +325,7 @@ const cmds_ = struct {
     pub const cut_to_end_vim_meta: Meta = .{ .description = "Cut to end of line (vim)", .arguments = &.{.integer} };
 
     pub fn change_word_left_vim(_: *void, ctx: Ctx) Result {
-        try cut_count_range(ctx, word_left_range, .change);
+        try cut_count_range(ctx, change_word_left_range, .change);
     }
     pub const change_word_left_vim_meta: Meta = .{ .description = "Cut previous word to internal clipboard for a change (vim)", .arguments = &.{.integer} };
 
@@ -424,27 +434,27 @@ const cmds_ = struct {
     pub const visual_down_meta: Meta = .{ .description = "Extend selection down (vim visual)", .arguments = &.{.integer} };
 
     pub fn visual_word_right(_: *void, ctx: Ctx) Result {
-        try visual_move(ctx, move_cursor_word_right_vim);
+        try visual_move(ctx, visual_cursor_word_right);
     }
     pub const visual_word_right_meta: Meta = .{ .description = "Extend selection right by word (vim visual)", .arguments = &.{.integer} };
 
     pub fn visual_word_right_end(_: *void, ctx: Ctx) Result {
-        try visual_move(ctx, move_cursor_word_right_end_vim);
+        try visual_move(ctx, visual_cursor_word_right_end);
     }
     pub const visual_word_right_end_meta: Meta = .{ .description = "Extend selection right to end of word (vim visual)", .arguments = &.{.integer} };
 
     pub fn visual_word_left(_: *void, ctx: Ctx) Result {
-        try visual_move(ctx, move_cursor_word_left_vim);
+        try visual_move(ctx, visual_cursor_word_left);
     }
     pub const visual_word_left_meta: Meta = .{ .description = "Extend selection left by word (vim visual)", .arguments = &.{.integer} };
 
     pub fn visual_long_word_right(_: *void, ctx: Ctx) Result {
-        try visual_move(ctx, Editor.move_cursor_word_right);
+        try visual_move(ctx, visual_cursor_long_word_right);
     }
     pub const visual_long_word_right_meta: Meta = .{ .description = "Extend selection right by WORD (vim visual)", .arguments = &.{.integer} };
 
     pub fn visual_long_word_left(_: *void, ctx: Ctx) Result {
-        try visual_move(ctx, Editor.move_cursor_word_left);
+        try visual_move(ctx, visual_cursor_long_word_left);
     }
     pub const visual_long_word_left_meta: Meta = .{ .description = "Extend selection left by WORD (vim visual)", .arguments = &.{.integer} };
 
@@ -1382,7 +1392,9 @@ fn move_cursor_half_page_down_vim(root: Buffer.Root, cursor: *Cursor, view: *con
 const CutRange = struct { sel: Selection, linewise: bool = false };
 const CutRangeFn = *const fn (root: Buffer.Root, cursor: Cursor, count: usize, metrics: Buffer.Metrics) ?CutRange;
 
-fn cut_count_range(ctx: command.Context, range: CutRangeFn, op: enum { cut, change }) command.Result {
+const ChangeOp = enum { cut, change };
+
+fn cut_count_range(ctx: command.Context, range: CutRangeFn, op: ChangeOp) command.Result {
     const mv = tui.mainview() orelse return;
     const ed = mv.get_active_editor() orelse return;
     var count: usize = 1;
@@ -1420,33 +1432,69 @@ fn cut_count_range(ctx: command.Context, range: CutRangeFn, op: enum { cut, chan
     ed.clamp(ctx.now);
 }
 
-fn word_right_range(root: Buffer.Root, cursor: Cursor, count: usize, metrics: Buffer.Metrics) ?CutRange {
-    var end = cursor;
-    for (0..count) |i| {
-        const prev = end;
-        move_cursor_word_right_vim(root, &end, metrics) catch break;
-        if (i == count - 1 and end.row > prev.row) {
-            end = prev;
-            end.move_end(root, metrics);
+fn is_in_indent_vim(root: Buffer.Root, cursor: Cursor, metrics: Buffer.Metrics) bool {
+    var first = cursor;
+    move_cursor_first_non_blank(root, &first, metrics);
+    return cursor.col <= first.col;
+}
+
+fn is_blank_to_eol_vim(root: Buffer.Root, cursor: Cursor, metrics: Buffer.Metrics) bool {
+    const line_width = root.line_width(cursor.row, metrics) catch return true;
+    var pos = cursor;
+    while (pos.col < line_width) : (pos.move_right(root, metrics) catch return true)
+        if (!Editor.is_whitespace_at_cursor(root, &pos, metrics)) return false;
+    return true;
+}
+
+fn exclusive_range_vim(root: Buffer.Root, begin: Cursor, end: Cursor, op: ChangeOp, metrics: Buffer.Metrics) CutRange {
+    if (end.row > begin.row) {
+        var lines: Selection = .{ .begin = .{ .row = begin.row, .col = 0 }, .end = .{ .row = end.row, .col = 0 } };
+        if (end.col == 0) {
+            if (is_in_indent_vim(root, begin, metrics)) return .{ .sel = lines, .linewise = true };
+            var line_end: Cursor = .{ .row = end.row - 1, .col = 0 };
+            line_end.move_end(root, metrics);
+            return .{ .sel = .{ .begin = begin, .end = line_end } };
+        }
+        if (op == .cut and is_in_indent_vim(root, begin, metrics) and is_blank_to_eol_vim(root, end, metrics)) {
+            lines.end.move_end(root, metrics);
+            lines.end.move_right(root, metrics) catch {};
+            return .{ .sel = lines, .linewise = true };
         }
     }
-    return .{ .sel = .{ .begin = cursor, .end = end } };
+    return .{ .sel = .{ .begin = begin, .end = end } };
+}
+
+fn word_right_range_op(root: Buffer.Root, cursor: Cursor, count: usize, op: ChangeOp, metrics: Buffer.Metrics) CutRange {
+    var end = cursor;
+    for (0..count) |i| fwd_word_vim(root, &end, .word, i == count - 1, metrics) catch break;
+    return exclusive_range_vim(root, cursor, end, op, metrics);
+}
+
+fn word_left_range_op(root: Buffer.Root, cursor: Cursor, count: usize, op: ChangeOp, metrics: Buffer.Metrics) CutRange {
+    var begin = cursor;
+    for (0..count) |_| bck_word_vim(root, &begin, .word, metrics) catch break;
+    return exclusive_range_vim(root, begin, cursor, op, metrics);
+}
+
+fn word_right_range(root: Buffer.Root, cursor: Cursor, count: usize, metrics: Buffer.Metrics) ?CutRange {
+    return word_right_range_op(root, cursor, count, .cut, metrics);
 }
 
 fn word_left_range(root: Buffer.Root, cursor: Cursor, count: usize, metrics: Buffer.Metrics) ?CutRange {
-    var begin = cursor;
-    for (0..count) |_| move_cursor_word_left_vim(root, &begin, metrics) catch break;
-    return .{ .sel = .{ .begin = begin, .end = cursor } };
+    return word_left_range_op(root, cursor, count, .cut, metrics);
+}
+
+fn change_word_left_range(root: Buffer.Root, cursor: Cursor, count: usize, metrics: Buffer.Metrics) ?CutRange {
+    return word_left_range_op(root, cursor, count, .change, metrics);
 }
 
 fn change_word_range(root: Buffer.Root, cursor: Cursor, count: usize, metrics: Buffer.Metrics) ?CutRange {
-    if (!Editor.is_non_whitespace_or_eol_at_cursor(root, &cursor, metrics))
-        return word_right_range(root, cursor, count, metrics);
+    if (word_class_vim(root, &cursor, .word, metrics) == .blank)
+        return word_right_range_op(root, cursor, count, .change, metrics);
     var end = cursor;
-    if (!is_word_boundary_right_vim(root, &end, metrics))
-        move_cursor_word_right_end_vim(root, &end, metrics) catch {};
-    for (1..count) |_| move_cursor_word_right_end_vim(root, &end, metrics) catch break;
-    end.move_right(root, metrics) catch {};
+    for (0..count) |i| end_word_vim(root, &end, .word, i == 0, metrics) catch break;
+    if (word_class_vim(root, &end, .word, metrics) != .blank)
+        end.move_right(root, metrics) catch {};
     return .{ .sel = .{ .begin = cursor, .end = end } };
 }
 
@@ -1517,19 +1565,133 @@ fn is_word_boundary_right_vim(root: Buffer.Root, cursor: *const Cursor, metrics:
     return Editor.is_non_word_char_at_cursor(root, cursor, metrics) != Editor.is_non_word_char_at_cursor(root, &next, metrics);
 }
 
-fn move_cursor_word_left_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+const WordKind = enum { word, long_word };
+const WordClass = enum { blank, punctuation, word };
+
+fn word_class_vim(root: Buffer.Root, cursor: *const Cursor, kind: WordKind, metrics: Buffer.Metrics) WordClass {
+    const line_width = root.line_width(cursor.row, metrics) catch return .blank;
+    if (cursor.col >= line_width) return .blank;
+    if (Editor.is_whitespace_at_cursor(root, cursor, metrics)) return .blank;
+    if (kind == .long_word) return .punctuation;
+    return if (Editor.is_non_word_char_at_cursor(root, cursor, metrics)) .punctuation else .word;
+}
+
+fn is_empty_line_vim(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
+    return cursor.col == 0 and (root.line_width(cursor.row, metrics) catch 0) == 0;
+}
+
+const WordStep = enum { in_line, onto_eol, next_line };
+
+fn word_step_right_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!WordStep {
+    const line_width = root.line_width(cursor.row, metrics) catch return error.Stop;
+    if (cursor.col < line_width) {
+        try cursor.move_right(root, metrics);
+        return if (cursor.col >= line_width) .onto_eol else .in_line;
+    }
+    if (cursor.row >= last_line_vim(root, metrics)) return error.Stop;
+    cursor.* = .{ .row = cursor.row + 1, .col = 0 };
+    return .next_line;
+}
+
+fn word_step_left_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
     try cursor.move_left(root, metrics);
-    Editor.move_cursor_left_until(root, cursor, is_word_boundary_left_vim, metrics);
+}
+
+fn fwd_word_vim(root: Buffer.Root, cursor: *Cursor, kind: WordKind, stop_at_eol: bool, metrics: Buffer.Metrics) error{Stop}!void {
+    const class = word_class_vim(root, cursor, kind, metrics);
+    const last_line = cursor.row >= last_line_vim(root, metrics);
+    const step = try word_step_right_vim(root, cursor, metrics);
+    if (step != .in_line and last_line) return error.Stop;
+    if (step != .in_line and stop_at_eol) return;
+    if (class != .blank) while (word_class_vim(root, cursor, kind, metrics) == class) {
+        const s = word_step_right_vim(root, cursor, metrics) catch return;
+        if (s != .in_line and stop_at_eol) return;
+    };
+    while (word_class_vim(root, cursor, kind, metrics) == .blank) {
+        if (is_empty_line_vim(root, cursor, metrics)) return;
+        const s = word_step_right_vim(root, cursor, metrics) catch return;
+        if (s != .in_line and stop_at_eol) return;
+    }
+}
+
+fn bck_word_vim(root: Buffer.Root, cursor: *Cursor, kind: WordKind, metrics: Buffer.Metrics) error{Stop}!void {
+    try word_step_left_vim(root, cursor, metrics);
+    while (word_class_vim(root, cursor, kind, metrics) == .blank) {
+        if (is_empty_line_vim(root, cursor, metrics)) return;
+        word_step_left_vim(root, cursor, metrics) catch return;
+    }
+    const class = word_class_vim(root, cursor, kind, metrics);
+    while (word_class_vim(root, cursor, kind, metrics) == class)
+        word_step_left_vim(root, cursor, metrics) catch return;
+    _ = word_step_right_vim(root, cursor, metrics) catch {};
+}
+
+fn end_word_vim(root: Buffer.Root, cursor: *Cursor, kind: WordKind, stop: bool, metrics: Buffer.Metrics) error{Stop}!void {
+    const class = word_class_vim(root, cursor, kind, metrics);
+    _ = try word_step_right_vim(root, cursor, metrics);
+    if (class != .blank and word_class_vim(root, cursor, kind, metrics) == class) {
+        while (word_class_vim(root, cursor, kind, metrics) == class)
+            _ = try word_step_right_vim(root, cursor, metrics);
+    } else if (!stop or class == .blank) {
+        while (word_class_vim(root, cursor, kind, metrics) == .blank)
+            _ = try word_step_right_vim(root, cursor, metrics);
+        const next_class = word_class_vim(root, cursor, kind, metrics);
+        while (word_class_vim(root, cursor, kind, metrics) == next_class)
+            _ = try word_step_right_vim(root, cursor, metrics);
+    }
+    word_step_left_vim(root, cursor, metrics) catch {};
+}
+
+fn word_move_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics, direction: enum { word_right, word_left, word_end }, kind: WordKind, mode: enum { normal, visual }) error{Stop}!void {
+    const start = cursor.*;
+    errdefer cursor.* = start;
+    switch (direction) {
+        .word_right => try fwd_word_vim(root, cursor, kind, false, metrics),
+        .word_left => try bck_word_vim(root, cursor, kind, metrics),
+        .word_end => try end_word_vim(root, cursor, kind, false, metrics),
+    }
+    if (mode == .normal) move_cursor_off_eol(root, cursor, metrics);
+    cursor.target = cursor.col;
 }
 
 fn move_cursor_word_right_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-    try cursor.move_right(root, metrics);
-    Editor.move_cursor_right_until(root, cursor, is_word_boundary_left_vim, metrics);
+    try word_move_vim(root, cursor, metrics, .word_right, .word, .normal);
+}
+
+fn move_cursor_word_left_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try word_move_vim(root, cursor, metrics, .word_left, .word, .normal);
 }
 
 fn move_cursor_word_right_end_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-    try cursor.move_right(root, metrics);
-    Editor.move_cursor_right_until(root, cursor, is_word_boundary_right_vim, metrics);
+    try word_move_vim(root, cursor, metrics, .word_end, .word, .normal);
+}
+
+fn move_cursor_long_word_right_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try word_move_vim(root, cursor, metrics, .word_right, .long_word, .normal);
+}
+
+fn move_cursor_long_word_left_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try word_move_vim(root, cursor, metrics, .word_left, .long_word, .normal);
+}
+
+fn visual_cursor_word_right(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try word_move_vim(root, cursor, metrics, .word_right, .word, .visual);
+}
+
+fn visual_cursor_word_left(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try word_move_vim(root, cursor, metrics, .word_left, .word, .visual);
+}
+
+fn visual_cursor_word_right_end(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try word_move_vim(root, cursor, metrics, .word_end, .word, .visual);
+}
+
+fn visual_cursor_long_word_right(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try word_move_vim(root, cursor, metrics, .word_right, .long_word, .visual);
+}
+
+fn visual_cursor_long_word_left(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try word_move_vim(root, cursor, metrics, .word_left, .long_word, .visual);
 }
 
 const VisualRange = struct { anchor: Cursor, head: Cursor };

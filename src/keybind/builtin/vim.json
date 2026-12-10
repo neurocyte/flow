@@ -59,8 +59,8 @@
             ["w", "move_word_right_vim"],
             ["e", "move_word_right_end_vim"],
             ["b", "move_word_left_vim"],
-            ["W", "move_word_right"],
-            ["B", "move_word_left"],
+            ["W", "move_long_word_right_vim"],
+            ["B", "move_long_word_left_vim"],
 
             ["^", "smart_move_begin"],
             ["$", "move_end_vim"],
