@@ -1505,6 +1505,27 @@ const cmds_ = struct {
     }
     pub const mouse_drag_vim_meta: Meta = .{ .arguments = &.{ .integer, .integer, .boolean, .boolean } };
 
+    pub fn inner_block_vim(_: *void, ctx: Ctx) Result {
+        var op_name: []const u8 = undefined;
+        var open: []const u8 = undefined;
+        if (!try ctx.args.match(.{ tp.extract(&op_name), tp.extract(&open) }))
+            return error.InvalidInnerBlockArgument;
+        const op = std.meta.stringToEnum(RangeOp, op_name) orelse return error.InvalidInnerBlockArgument;
+        const textobject: *const fn (Buffer.Root, *CurSel, Buffer.Metrics) anyerror!void = switch (if (open.len > 0) open[0] else 0) {
+            '(' => select_inside_parentheses_textobject,
+            '[' => select_inside_square_brackets_textobject,
+            '<' => select_inside_angle_brackets_textobject,
+            '{' => select_inside_braces_textobject,
+            else => return error.InvalidInnerBlockArgument,
+        };
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        _ = take_count();
+        if (try range_op(ed, ctx, op, InnerBlockRange{ .textobject = textobject }))
+            if (op == .change) try cmd("enter_mode", command.fmt(.{"insert"}));
+    }
+    pub const inner_block_vim_meta: Meta = .{ .description = "Cut, change or copy inside a bracket pair (vim)", .arguments = &.{ .string, .string } };
+
     pub fn replace_char_input_vim(_: *void, ctx: Ctx) Result {
         var mode_name: []const u8 = undefined;
         if (!try ctx.args.match(.{tp.extract(&mode_name)})) return error.InvalidReplaceCharArgument;
@@ -3506,7 +3527,8 @@ fn select_word_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Me
 }
 
 fn select_inside_parentheses_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) !void {
-    return try select_scope_textobject(root, cursel, metrics, "(", ")", .inside);
+    try select_scope_textobject(root, cursel, metrics, "(", ")", .inside);
+    inner_block_adjust(root, cursel, metrics);
 }
 
 fn select_around_parentheses_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) !void {
@@ -3514,7 +3536,8 @@ fn select_around_parentheses_textobject(root: Buffer.Root, cursel: *CurSel, metr
 }
 
 fn select_inside_square_brackets_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) !void {
-    return try select_scope_textobject(root, cursel, metrics, "[", "]", .inside);
+    try select_scope_textobject(root, cursel, metrics, "[", "]", .inside);
+    inner_block_adjust(root, cursel, metrics);
 }
 
 fn select_around_square_brackets_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) !void {
@@ -3522,7 +3545,8 @@ fn select_around_square_brackets_textobject(root: Buffer.Root, cursel: *CurSel, 
 }
 
 fn select_inside_angle_brackets_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) !void {
-    return try select_scope_textobject(root, cursel, metrics, "<", ">", .inside);
+    try select_scope_textobject(root, cursel, metrics, "<", ">", .inside);
+    inner_block_adjust(root, cursel, metrics);
 }
 
 fn select_around_angle_brackets_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) !void {
@@ -3530,7 +3554,8 @@ fn select_around_angle_brackets_textobject(root: Buffer.Root, cursel: *CurSel, m
 }
 
 fn select_inside_braces_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) !void {
-    return try select_scope_textobject(root, cursel, metrics, "{", "}", .inside);
+    try select_scope_textobject(root, cursel, metrics, "{", "}", .inside);
+    inner_block_adjust(root, cursel, metrics);
 }
 
 fn select_around_braces_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) !void {
@@ -3560,6 +3585,41 @@ fn select_inside_backticks_textobject(root: Buffer.Root, cursel: *CurSel, metric
 fn select_around_backticks_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) !void {
     return try select_scope_textobject(root, cursel, metrics, "`", "`", .around);
 }
+
+fn inner_block_adjust(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) void {
+    const sel = &(cursel.selection orelse return);
+    if (sel.begin.row < sel.end.row and sel.begin.col >= root.line_width(sel.begin.row, metrics) catch 0)
+        sel.begin = .{ .row = sel.begin.row + 1 };
+    var first: Cursor = .{ .row = sel.end.row };
+    move_cursor_first_non_blank(root, &first, metrics);
+    if (sel.end.row > sel.begin.row and first.col == sel.end.col)
+        sel.end = .{ .row = sel.end.row };
+    if (sel.end.right_of(sel.begin) or sel.end.eql(sel.begin)) {} else sel.end = sel.begin;
+    cursel.cursor = sel.end;
+}
+
+const InnerBlockRange = struct {
+    textobject: *const fn (root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) anyerror!void,
+
+    fn range(self: InnerBlockRange, root: Buffer.Root, cursor: Cursor, metrics: Buffer.Metrics) ?CutRange {
+        var cursel: CurSel = .{ .cursor = cursor };
+        self.textobject(root, &cursel, metrics) catch return null;
+        var sel = cursel.selection orelse return null;
+        if (sel.empty()) return null;
+        const start = sel.begin;
+        if (sel.end.col == 0 and sel.end.row > sel.begin.row) {
+            var first: Cursor = .{ .row = sel.begin.row };
+            move_cursor_first_non_blank(root, &first, metrics);
+            if (sel.begin.col <= first.col) {
+                sel.begin.col = 0;
+                return .{ .sel = sel, .linewise = true, .start = start };
+            }
+            sel.end = .{ .row = sel.end.row - 1 };
+            sel.end.move_end(root, metrics);
+        }
+        return .{ .sel = sel, .start = start };
+    }
+};
 
 fn select_scope_textobject(
     root: Buffer.Root,
