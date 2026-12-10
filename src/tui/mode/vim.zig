@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const tp = @import("thespian");
+const cbor = @import("cbor");
 const command = @import("command");
 const cmd = command.executeName;
 
@@ -382,8 +383,13 @@ const cmds_ = struct {
         const ed = mv.get_active_editor() orelse return;
         const root = try ed.buf_root();
         ed.selection_mode = .line;
-        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
-            try ed.select_line_at_cursor(root, cursel, .hold_cursor);
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            const range = if (cursel.selection != null and !is_visual_line(cursel))
+                visual_range_of(root, cursel, ed.metrics)
+            else
+                VisualRange{ .anchor = cursel.cursor, .head = cursel.cursor };
+            visual_line_set_range(root, cursel, range.anchor, range.head, ed.metrics);
+        };
         ed.collapse_cursors();
         ed.clamp(ctx.now);
     }
@@ -394,7 +400,8 @@ const cmds_ = struct {
         const ed = mv.get_active_editor() orelse return;
         const root = ed.buf_root() catch return;
         for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-            const range = visual_range_of(root, cursel, ed.metrics);
+            const range = if (is_visual_line(cursel)) visual_line_range_of(cursel) else visual_range_of(root, cursel, ed.metrics);
+            cursel.meta = .empty;
             visual_set_range(root, cursel, range.anchor, range.head, ed.metrics);
         };
     }
@@ -405,6 +412,7 @@ const cmds_ = struct {
         const ed = mv.get_active_editor() orelse return;
         try ed.cancel(ctx);
         const root = ed.buf_root() catch return;
+        ed.clear_all_cursels_meta();
         move_cursor_off_eol(root, &ed.get_primary().cursor, ed.metrics);
         ed.clamp(ctx.now);
     }
@@ -531,16 +539,6 @@ const cmds_ = struct {
         try ed.send_editor_jump_destination();
     }
     pub const visual_buffer_end_meta: Meta = .{ .description = "Extend selection to end of buffer (vim visual)", .arguments = &.{.integer} };
-
-    pub fn visual_line_buffer_begin(_: *void, ctx: Ctx) Result {
-        try visual_line_to_count_line(ctx, .first);
-    }
-    pub const visual_line_buffer_begin_meta: Meta = .{ .description = "Extend selection to first line (vim visual line)", .arguments = &.{.integer} };
-
-    pub fn visual_line_buffer_end(_: *void, ctx: Ctx) Result {
-        try visual_line_to_count_line(ctx, .last);
-    }
-    pub const visual_line_buffer_end_meta: Meta = .{ .description = "Extend selection to last line (vim visual line)", .arguments = &.{.integer} };
 
     pub fn visual_par_begin(_: *void, ctx: Ctx) Result {
         try visual_move(ctx, Editor.move_cursor_to_prev_empty_line);
@@ -1770,6 +1768,31 @@ fn visual_set_range(root: Buffer.Root, cursel: *CurSel, anchor: Cursor, head: Cu
     cursel.cursor = head;
 }
 
+fn visual_line_anchor_col(cursel: *const CurSel) ?usize {
+    var col: usize = 0;
+    return if (cursel.match_meta(.{ "vla", cbor.extract(&col) })) col else null;
+}
+
+fn is_visual_line(cursel: *const CurSel) bool {
+    return visual_line_anchor_col(cursel) != null;
+}
+
+fn visual_line_range_of(cursel: *const CurSel) VisualRange {
+    const head = cursel.cursor;
+    const row = if (cursel.selection) |sel| sel.begin.row else head.row;
+    const col = visual_line_anchor_col(cursel) orelse 0;
+    return .{ .anchor = .{ .row = row, .col = col, .target = col }, .head = head };
+}
+
+fn visual_line_set_range(root: Buffer.Root, cursel: *CurSel, anchor: Cursor, head: Cursor, metrics: Buffer.Metrics) void {
+    var begin: Cursor = .{ .row = anchor.row };
+    var end: Cursor = .{ .row = head.row };
+    if (head.row < anchor.row) begin.move_end(root, metrics) else end.move_end(root, metrics);
+    cursel.selection = .{ .begin = begin, .end = end };
+    cursel.cursor = head;
+    cursel.set_meta_fixed(.{ "vla", anchor.col });
+}
+
 fn visual_cursor_to_head(ed: *Editor, root: Buffer.Root) void {
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
         if (cursel.selection != null) {
@@ -1784,9 +1807,13 @@ fn visual_move(ctx: command.Context, move: Editor.cursor_operator_const) command
     var repeat: usize = 1;
     _ = ctx.args.match(.{tp.extract(&repeat)}) catch false;
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-        var range = visual_range_of(root, cursel, ed.metrics);
+        const line = is_visual_line(cursel);
+        var range = if (line) visual_line_range_of(cursel) else visual_range_of(root, cursel, ed.metrics);
         for (0..repeat) |_| move(root, &range.head, ed.metrics) catch break;
-        visual_set_range(root, cursel, range.anchor, range.head, ed.metrics);
+        if (line)
+            visual_line_set_range(root, cursel, range.anchor, range.head, ed.metrics)
+        else
+            visual_set_range(root, cursel, range.anchor, range.head, ed.metrics);
     };
     ed.collapse_cursors();
     ed.clamp(ctx.now);
@@ -1797,9 +1824,13 @@ fn visual_move_arg(ctx: command.Context, move: Editor.cursor_operator_const_arg)
     const ed = mv.get_active_editor() orelse return;
     const root = try ed.buf_root();
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-        var range = visual_range_of(root, cursel, ed.metrics);
+        const line = is_visual_line(cursel);
+        var range = if (line) visual_line_range_of(cursel) else visual_range_of(root, cursel, ed.metrics);
         move(root, &range.head, ctx, ed.metrics) catch {};
-        visual_set_range(root, cursel, range.anchor, range.head, ed.metrics);
+        if (line)
+            visual_line_set_range(root, cursel, range.anchor, range.head, ed.metrics)
+        else
+            visual_set_range(root, cursel, range.anchor, range.head, ed.metrics);
     };
     ed.collapse_cursors();
     ed.clamp(ctx.now);
@@ -1840,23 +1871,6 @@ fn move_cursor_to_first_or_count_line(root: Buffer.Root, cursor: *Cursor, ctx: c
 
 fn move_cursor_to_last_or_count_line(root: Buffer.Root, cursor: *Cursor, ctx: command.Context, metrics: Buffer.Metrics) error{Stop}!void {
     move_cursor_to_count_line(root, cursor, ctx, .last, metrics);
-}
-
-fn visual_line_to_count_line(ctx: command.Context, default: CountLineDefault) command.Result {
-    const mv = tui.mainview() orelse return;
-    const ed = mv.get_active_editor() orelse return;
-    try ed.send_editor_jump_source();
-    const root = try ed.buf_root();
-    const row = count_line(root, ctx, default, ed.metrics);
-    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-        const sel = cursel.enable_selection(root, ed.metrics);
-        sel.end = .{ .row = row, .col = 0 };
-        if (row >= sel.begin.row) sel.end.move_end(root, ed.metrics);
-        cursel.cursor = sel.end;
-    };
-    ed.collapse_cursors();
-    ed.clamp(ctx.now);
-    try ed.send_editor_jump_destination();
 }
 
 fn lines_to_count_line(ctx: command.Context, default: CountLineDefault, op: enum { cut, copy }) command.Result {
@@ -1959,9 +1973,8 @@ fn copy_lines_and_collapse(ctx: command.Context, mode: enum { visual, visual_lin
                 break :blk .{ range.anchor.row, range.head };
             },
             .visual_line => blk: {
-                const sel = cursel.selection orelse break :blk .{ cursel.cursor.row, cursel.cursor };
-                const row = if (cursel.cursor.row == sel.end.row) sel.begin.row else sel.end.row;
-                break :blk .{ row, cursel.cursor };
+                const range = visual_line_range_of(cursel);
+                break :blk .{ range.anchor.row, range.head };
             },
         };
         try select_lines_textobject(root, cursel, ed.metrics);
