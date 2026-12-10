@@ -563,6 +563,49 @@ const cmds_ = struct {
     }
     pub const visual_block_change_to_end_meta: Meta = .{ .description = "Cut from the block to the line ends for a change (vim visual block)" };
 
+    pub fn join_lines_vim(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const count = take_count();
+        var root = try ed.buf_root();
+        const last = last_line_vim(root, ed.metrics);
+        if (visual_block_range(ed)) |range| {
+            var primary = ed.get_primary().*;
+            primary.meta = .empty;
+            primary.selection = null;
+            primary.cursor = .{ .row = @min(range.anchor.row, range.head.row) };
+            ed.cursels.clearRetainingCapacity();
+            (try ed.cursels.addOne(ed.allocator)).* = primary;
+            join_rows.clearRetainingCapacity();
+            try join_rows.append(ed.allocator, @max(range.anchor.row, range.head.row) -| primary.cursor.row);
+        } else {
+            join_rows.clearRetainingCapacity();
+            for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+                var joins = (count orelse 2) -| 1;
+                if (cursel.selection != null) {
+                    const range = if (is_visual_line(cursel)) visual_line_range_of(cursel) else visual_range_of(root, cursel, ed.metrics);
+                    const top = @min(range.anchor.row, range.head.row);
+                    joins = @max(range.anchor.row, range.head.row) - top;
+                    cursel.cursor = .{ .row = top };
+                    cursel.selection = null;
+                    cursel.meta = .empty;
+                }
+                try join_rows.append(ed.allocator, joins);
+            };
+        }
+        const b = try ed.buf_for_update();
+        root = b.root;
+        var idx: usize = 0;
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            defer idx += 1;
+            const joins = @min(@max(join_rows.items[idx], 1), last -| cursel.cursor.row);
+            root = try join_lines(ed, root, cursel, joins, b.allocator);
+        };
+        try ed.update_buf(root, ctx.now);
+        ed.clamp(ctx.now);
+    }
+    pub const join_lines_vim_meta: Meta = .{ .description = "Join lines (vim)" };
+
     pub fn visual_cancel(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
@@ -3034,6 +3077,41 @@ fn mark_unused_indent(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metric
     const line_width = root.line_width(cursor.row, metrics) catch return;
     if (cursor.col != line_width or !is_in_indent_vim(root, cursor, metrics)) return;
     cursel.set_meta_fixed(.{ "vai", cursor.row, cursor.col });
+}
+
+var join_rows: std.ArrayList(usize) = .empty;
+
+fn join_lines(ed: *Editor, root_: Buffer.Root, cursel: *CurSel, joins: usize, allocator: Allocator) !Buffer.Root {
+    var root = root_;
+    const row = cursel.cursor.row;
+    var end = try root.line_width(row, ed.metrics);
+    var ends_blank = end > 0 and (Cursor{ .row = row, .col = end - 1 }).test_at(root, is_tab_or_space, ed.metrics);
+    for (0..joins) |_| {
+        var next: Cursor = .{ .row = row + 1 };
+        move_cursor_first_non_blank(root, &next, ed.metrics);
+        const next_width = try root.line_width(row + 1, ed.metrics);
+        const next_empty = next.col >= next_width;
+        const paren = !next_empty and next.test_at(root, is_close_paren, ed.metrics);
+        cursel.selection = .{ .begin = .{ .row = row, .col = end }, .end = next };
+        root = try ed.delete_selection(root, cursel, allocator);
+        cursel.selection = null;
+        cursel.cursor = .{ .row = row, .col = end, .target = end };
+        const space = !next_empty and !paren and end > 0 and !ends_blank;
+        if (space) {
+            root = try ed.insert(root, cursel, " ", allocator);
+            cursel.cursor = .{ .row = row, .col = end, .target = end };
+        }
+        const join_col = end;
+        end = try root.line_width(row, ed.metrics);
+        if (!next_empty) ends_blank = (Cursor{ .row = row, .col = end - 1 }).test_at(root, is_tab_or_space, ed.metrics) else ends_blank = false;
+        cursel.cursor = .{ .row = row, .col = join_col, .target = join_col };
+    }
+    move_cursor_off_eol(root, &cursel.cursor, ed.metrics);
+    return root;
+}
+
+fn is_close_paren(c: []const u8) bool {
+    return c[0] == ')';
 }
 
 var insert_repeat: struct { count: usize = 1, start: Cursor = .{}, lines: bool = false } = .{};
