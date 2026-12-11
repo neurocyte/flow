@@ -2204,7 +2204,7 @@ fn cut_selections(ed: *Editor, ctx: command.Context) command.Result {
     const clipboard = tui.clipboard();
     clipboard.start_group();
     if (ed.cursels.items.len == 1 and primary.selection == null)
-        try ed.select_line_at_cursor(root, primary, .include_eol);
+        ed.select_line_at_cursor(root, primary, .include_eol);
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
         const cut_text, root = try ed.cut_selection(root, cursel, clipboard.allocator);
         clipboard.add_chunk(cut_text);
@@ -2237,7 +2237,7 @@ fn move_cursors(ctx: command.Context, move: Editor.cursor_operator_const) comman
     var repeat: usize = 1;
     _ = ctx.args.match(.{tp.extract(&repeat)}) catch false;
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-        cursel.disable_selection(root, ed.metrics);
+        cursel.disable_selection();
         for (0..@max(repeat, 1)) |_| move(root, &cursel.cursor, ed.metrics) catch break;
     };
     ed.collapse_cursors();
@@ -3382,7 +3382,7 @@ fn insert_lines(ed: *Editor, root: Buffer.Root, cursel: *CurSel, text: []const u
 }
 
 fn select_lines_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) error{Stop}!void {
-    const sel = cursel.enable_selection(root, metrics);
+    const sel = cursel.enable_selection();
     sel.normalize();
     sel.begin.move_begin();
     sel.end.move_end(root, metrics);
@@ -3455,7 +3455,7 @@ fn select_lines_count(ed: *Editor, root: Buffer.Root, ctx: command.Context) erro
     _ = ctx.args.match(.{tp.extract(&count)}) catch false;
     if (count > 1) for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
         if (cursel.selection != null) continue;
-        const sel = cursel.enable_selection(root, ed.metrics);
+        const sel = cursel.enable_selection();
         for (1..count) |_| {
             sel.end.move_end(root, ed.metrics);
             sel.end.move_right(root, ed.metrics) catch break;
@@ -3533,7 +3533,7 @@ fn select_word_textobject(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Me
         }
     }
 
-    const sel = cursel.enable_selection(root, metrics);
+    const sel = cursel.enable_selection();
     sel.begin = prev;
     sel.end = next;
     cursel.*.cursor = next;
@@ -3692,7 +3692,7 @@ fn select_scope_textobject(
         next.move_right(root, metrics) catch {};
     }
 
-    const sel = cursel.enable_selection(root, metrics);
+    const sel = cursel.enable_selection();
     sel.begin = prev;
     sel.end = next;
     cursel.*.cursor = next;

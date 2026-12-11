@@ -55,6 +55,7 @@ const lsp_types = @import("lsp_types");
 const CompletionProviders = @import("CompletionProviders.zig");
 pub const View = Buffer.View;
 pub const Selection = Buffer.Selection;
+pub const CurSel = Buffer.CurSel;
 
 const Allocator = std.mem.Allocator;
 
@@ -144,180 +145,29 @@ const FocusedLines = struct {
     last: usize,
 };
 
-pub const CurSel = struct {
-    cursor: Cursor = Cursor{},
-    selection: ?Selection = null,
-    meta: SmallRaw = .empty,
+fn selection_from_range(range: syntax.Range, root: Buffer.Root, metrics: Buffer.Metrics) Selection {
+    return Selection.from_pos(.{
+        .begin = .{ .row = range.start_point.row, .col = range.start_point.column },
+        .end = .{ .row = range.end_point.row, .col = range.end_point.column },
+    }, root, metrics);
+}
 
-    const List = std.ArrayList(?Self);
-    const Self = @This();
+pub fn selection_from_node(node: syntax.Node, root: Buffer.Root, metrics: Buffer.Metrics) Selection {
+    return selection_from_range(node.getRange(), root, metrics);
+}
 
-    pub inline fn invalid() Self {
-        return .{ .cursor = Cursor.invalid() };
-    }
+fn select_node(self: *CurSel, node: syntax.Node, root: Buffer.Root, metrics: Buffer.Metrics) void {
+    const sel = selection_from_node(node, root, metrics);
+    self.selection = sel;
+    self.cursor = sel.end;
+}
 
-    inline fn reset(self: *Self) void {
-        self.* = .{};
-    }
-
-    pub fn enable_selection(self: *Self, root: Buffer.Root, metrics: Buffer.Metrics) *Selection {
-        self.selection = self.to_selection(root, metrics);
-        return if (self.selection) |*sel| sel else unreachable;
-    }
-
-    pub fn set_meta_fixed(self: *Self, value: anytype) void {
-        self.meta = SmallRaw.init_fixed(value) catch .empty;
-    }
-
-    pub fn match_meta(self: *const Self, pattern: anytype) bool {
-        return cbor.match(self.meta.raw().bytes, pattern) catch false;
-    }
-
-    pub fn enable_selection_normal(self: *Self) *Selection {
-        self.selection = self.to_selection_normal();
-        return if (self.selection) |*sel| sel else unreachable;
-    }
-
-    fn to_selection(self: *const Self, root: Buffer.Root, metrics: Buffer.Metrics) Selection {
-        return switch (tui.get_selection_style()) {
-            .normal => self.to_selection_normal(),
-            .inclusive => self.to_selection_inclusive(root, metrics),
-        };
-    }
-
-    fn to_selection_normal(self: *const Self) Selection {
-        return if (self.selection) |sel| sel else Selection.from_cursor(&self.cursor);
-    }
-
-    fn to_selection_inclusive(self: *const Self, root: Buffer.Root, metrics: Buffer.Metrics) Selection {
-        return if (self.selection) |sel|
-            sel
-        else cod: {
-            var sel = Selection.from_cursor(&self.cursor);
-            sel.end.move_right(root, metrics) catch {};
-            break :cod sel;
-        };
-    }
-
-    pub fn disable_selection(self: *Self, root: Buffer.Root, metrics: Buffer.Metrics) void {
-        switch (tui.get_selection_style()) {
-            .normal => self.disable_selection_normal(),
-            .inclusive => self.disable_selection_inclusive(root, metrics),
-        }
-    }
-
-    pub fn disable_selection_normal(self: *Self) void {
-        self.selection = null;
-    }
-
-    fn disable_selection_inclusive(self: *Self, root: Buffer.Root, metrics: Buffer.Metrics) void {
-        if (self.selection) |sel| {
-            if (!sel.is_reversed()) self.cursor.move_left(root, metrics) catch {};
-            self.selection = null;
-        }
-    }
-
-    pub fn check_selection(self: *Self, root: Buffer.Root, metrics: Buffer.Metrics) void {
-        if (self.selection) |sel| if (sel.empty()) {
-            self.disable_selection(root, metrics);
-        };
-    }
-
-    fn expand_selection_to_line(self: *Self, root: Buffer.Root, metrics: Buffer.Metrics) *Selection {
-        const sel = self.enable_selection(root, metrics);
-        sel.normalize();
-        sel.begin.move_begin();
-        if (!(sel.end.row > sel.begin.row and sel.end.col == 0)) {
-            sel.end.move_end(root, metrics);
-            sel.end.move_right(root, metrics) catch {};
-        }
-        return sel;
-    }
-
-    fn selection_from_range(range: syntax.Range, root: Buffer.Root, metrics: Buffer.Metrics) Selection {
-        return Selection.from_pos(.{
-            .begin = .{ .row = range.start_point.row, .col = range.start_point.column },
-            .end = .{ .row = range.end_point.row, .col = range.end_point.column },
-        }, root, metrics);
-    }
-
-    pub fn selection_from_node(node: syntax.Node, root: Buffer.Root, metrics: Buffer.Metrics) Selection {
-        return selection_from_range(node.getRange(), root, metrics);
-    }
-
-    fn select_node(self: *Self, node: syntax.Node, root: Buffer.Root, metrics: Buffer.Metrics) void {
-        const sel = selection_from_node(node, root, metrics);
-        self.selection = sel;
-        self.cursor = sel.end;
-    }
-
-    fn select_parent_node(self: *Self, node: syntax.Node, root: Buffer.Root, metrics: Buffer.Metrics) error{NotFound}!syntax.Node {
-        const parent = node.getParent();
-        if (parent.isNull()) return error.NotFound;
-        self.select_node(parent, root, metrics);
-        return parent;
-    }
-
-    fn write(self: *const Self, writer: *std.Io.Writer) !void {
-        try cbor.writeArrayHeader(writer, 2);
-        try self.cursor.write(writer);
-        if (self.selection) |sel| {
-            try sel.write(writer);
-        } else {
-            try cbor.writeValue(writer, null);
-        }
-    }
-
-    fn extract(self: *Self, iter: *[]const u8) !bool {
-        var iter2 = iter.*;
-        const len = cbor.decodeArrayHeader(&iter2) catch return false;
-        if (len != 2) return false;
-        if (!try self.cursor.extract(&iter2)) return false;
-        var iter3 = iter2;
-        if (try cbor.matchValue(&iter3, cbor.null_)) {
-            iter2 = iter3;
-        } else {
-            iter3 = iter2;
-            var sel: Selection = .{};
-            if (!try sel.extract(&iter3)) return false;
-            self.selection = sel;
-            iter2 = iter3;
-        }
-        iter.* = iter2;
-        return true;
-    }
-
-    fn nudge_insert(self: *Self, nudge: Buffer.Nudge) void {
-        const sel = if (self.selection) |*sel_| sel_ else return self.cursor.nudge_insert(nudge);
-        const at_end = self.cursor.eql(sel.end);
-        const at_begin = self.cursor.eql(sel.begin);
-        sel.nudge_insert(nudge);
-        const edge = if (at_end) sel.end else if (at_begin) sel.begin else return self.cursor.nudge_insert(nudge);
-        if (edge.eql(self.cursor)) return;
-        self.cursor = .{ .row = edge.row, .col = edge.col, .target = edge.col };
-    }
-
-    fn nudge_delete(self: *Self, nudge: Buffer.Nudge) bool {
-        if (self.selection) |*sel_|
-            if (!sel_.nudge_delete(nudge))
-                return false;
-        return self.cursor.nudge_delete(nudge);
-    }
-
-    fn is_cursor_only(self: *const Self) bool {
-        return if (self.selection) |sel| sel.empty() else true;
-    }
-
-    fn merge(self: *Self, other: Selection) bool {
-        if (self.selection) |*sel_| {
-            if (sel_.merge(other)) {
-                self.cursor = sel_.end;
-                return true;
-            }
-        }
-        return self.cursor.within(other);
-    }
-};
+fn select_parent_node(self: *CurSel, node: syntax.Node, root: Buffer.Root, metrics: Buffer.Metrics) error{NotFound}!syntax.Node {
+    const parent = node.getParent();
+    if (parent.isNull()) return error.NotFound;
+    select_node(self, parent, root, metrics);
+    return parent;
+}
 
 pub const TriggerEvent = enum {
     insert,
@@ -3498,7 +3348,7 @@ pub const Editor = struct {
 
     pub fn cancel_all_selections(self: *Self) void {
         var primary = self.get_primary().*;
-        primary.disable_selection(self.buf_root() catch return, self.metrics);
+        primary.disable_selection();
         self.cursels.clearRetainingCapacity();
         self.cursels.addOneAssumeCapacity().* = primary;
         for (self.matches.items) |*match_| if (match_.*) |*match| {
@@ -3696,9 +3546,9 @@ pub const Editor = struct {
         dest.target = dest.col;
 
         const primary = self.get_primary();
-        if (primary.selection) |_| extend_selection_to(primary, root, self.metrics, dest);
+        if (primary.selection) |_| extend_selection_to(primary, dest);
         primary.cursor = dest;
-        primary.check_selection(root, self.metrics);
+        primary.check_selection();
         if (self.view.is_visible(&primary.cursor))
             self.clamp(ctx.now)
         else
@@ -3708,8 +3558,8 @@ pub const Editor = struct {
     }
 
     /// The anchor of the selection stays in place.
-    fn extend_selection_to(primary: *CurSel, root: Buffer.Root, metrics: Buffer.Metrics, dest: Cursor) void {
-        const sel = primary.enable_selection(root, metrics);
+    fn extend_selection_to(primary: *CurSel, dest: Cursor) void {
+        const sel = primary.enable_selection();
         var norm = sel.*;
         norm.normalize();
         if ((norm.begin.right_of(dest) and !sel.is_reversed()) or
@@ -3724,7 +3574,7 @@ pub const Editor = struct {
 
     fn with_cursors_const_once(self: *Self, root: Buffer.Root, move: cursor_operator_const) error{Stop}!void {
         for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-            cursel.disable_selection(root, self.metrics);
+            cursel.disable_selection();
             try with_cursor_const(root, move, cursel, self.metrics);
         };
         self.collapse_cursors();
@@ -3735,7 +3585,7 @@ pub const Editor = struct {
         _ = ctx.args.match(.{tp.extract(&repeat)}) catch false;
         while (repeat > 0) : (repeat -= 1) {
             for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-                cursel.disable_selection(root, self.metrics);
+                cursel.disable_selection();
                 try with_cursor_const(root, move, cursel, self.metrics);
             };
             self.collapse_cursors();
@@ -3748,7 +3598,7 @@ pub const Editor = struct {
 
     fn with_cursors_const_arg(self: *Self, root: Buffer.Root, move: cursor_operator_const_arg, ctx: Context) error{Stop}!void {
         for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-            cursel.disable_selection(root, self.metrics);
+            cursel.disable_selection();
             try with_cursor_const_arg(root, move, cursel, ctx, self.metrics);
         };
         self.collapse_cursors();
@@ -3761,7 +3611,7 @@ pub const Editor = struct {
     pub fn with_cursors_and_view_const(self: *Self, root: Buffer.Root, move: cursor_view_operator_const, view: *const View) error{Stop}!void {
         var someone_stopped = false;
         for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-            cursel.disable_selection(root, self.metrics);
+            cursel.disable_selection();
             with_cursor_and_view_const(root, move, cursel, view, self.metrics) catch {
                 someone_stopped = true;
             };
@@ -3775,10 +3625,10 @@ pub const Editor = struct {
     }
 
     pub fn with_selection_const(root: Buffer.Root, move: cursor_operator_const, cursel: *CurSel, metrics: Buffer.Metrics) error{Stop}!void {
-        const sel = cursel.enable_selection(root, metrics);
+        const sel = cursel.enable_selection();
         try move(root, &sel.end, metrics);
         cursel.cursor = sel.end;
-        cursel.check_selection(root, metrics);
+        cursel.check_selection();
     }
 
     pub fn with_selections_const_once(self: *Self, root: Buffer.Root, move: cursor_operator_const) error{Stop}!void {
@@ -3807,10 +3657,10 @@ pub const Editor = struct {
     }
 
     fn with_selection_const_arg(root: Buffer.Root, move: cursor_operator_const_arg, cursel: *CurSel, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void {
-        const sel = cursel.enable_selection(root, metrics);
+        const sel = cursel.enable_selection();
         try move(root, &sel.end, ctx, metrics);
         cursel.cursor = sel.end;
-        cursel.check_selection(root, metrics);
+        cursel.check_selection();
     }
 
     pub fn with_selections_const_arg(self: *Self, root: Buffer.Root, move: cursor_operator_const_arg, ctx: Context) error{Stop}!void {
@@ -3824,7 +3674,7 @@ pub const Editor = struct {
     }
 
     fn with_selection_and_view_const(root: Buffer.Root, move: cursor_view_operator_const, cursel: *CurSel, view: *const View, metrics: Buffer.Metrics) error{Stop}!void {
-        const sel = cursel.enable_selection(root, metrics);
+        const sel = cursel.enable_selection();
         try move(root, &sel.end, view, metrics);
         cursel.cursor = sel.end;
     }
@@ -4030,7 +3880,7 @@ pub const Editor = struct {
         var sel: Selection = cursel.selection orelse return error.Stop;
         sel.normalize();
         cursel.cursor = sel.begin;
-        cursel.disable_selection_normal();
+        cursel.disable_selection();
         const root_, _, const trigger_char = try self.delete_range(root, cursel, sel, allocator);
         if (trigger_char) |char| self.run_triggers(cursel, char, .delete);
         return root_;
@@ -4292,7 +4142,7 @@ pub const Editor = struct {
             self.cancel_all_selections();
         }
         const primary = self.get_primary();
-        primary.disable_selection(root, self.metrics);
+        primary.disable_selection();
         self.selection_mode = .char;
         try self.send_editor_jump_source();
         primary.cursor.move_abs(root, &self.view, @intCast(y), @intCast(x), self.metrics) catch return;
@@ -4319,11 +4169,11 @@ pub const Editor = struct {
         if (y < 0 or x < 0) return;
         const primary = self.get_primary();
         const root = self.buf_root() catch return;
-        primary.disable_selection(root, self.metrics);
+        primary.disable_selection();
         self.selection_mode = .word;
         primary.cursor.move_abs(root, &self.view, @intCast(y), @intCast(x), self.metrics) catch return;
         self.selection_drag_initial = self.select_word_at_cursor(primary) catch |e| switch (e) {
-            error.Stop => primary.to_selection_normal(),
+            error.Stop => primary.to_selection(),
         };
         self.collapse_cursors();
         self.clamp_mouse(root_mod.get_now());
@@ -4333,18 +4183,11 @@ pub const Editor = struct {
         if (y < 0 or x < 0) return;
         const primary = self.get_primary();
         const root = self.buf_root() catch return;
-        primary.disable_selection(root, self.metrics);
+        primary.disable_selection();
         self.selection_mode = .line;
         primary.cursor.move_abs(root, &self.view, @intCast(y), @intCast(x), self.metrics) catch return;
-        blk: {
-            self.select_line_at_cursor(root, primary, .exclude_eol) catch |e| switch (e) {
-                error.Stop => {
-                    self.selection_drag_initial = primary.to_selection_normal();
-                    break :blk;
-                },
-            };
-            self.selection_drag_initial = primary.selection;
-        }
+        self.select_line_at_cursor(root, primary, .exclude_eol);
+        self.selection_drag_initial = primary.selection;
         self.collapse_cursors();
         self.clamp_mouse(root_mod.get_now());
     }
@@ -4354,7 +4197,7 @@ pub const Editor = struct {
         const x_ = if (x < 0) 0 else x;
         const primary = self.get_primary();
         const root = self.buf_root() catch return;
-        const sel = primary.enable_selection(root, self.metrics);
+        const sel = primary.enable_selection();
         sel.end.move_abs(root, &self.view, @intCast(y_), @intCast(x_), self.metrics) catch return;
         if (x < 0) {
             const overshoot: usize = @intCast(-x);
@@ -4387,7 +4230,7 @@ pub const Editor = struct {
             },
         }
         primary.cursor = sel.end;
-        primary.check_selection(root, self.metrics);
+        primary.check_selection();
         self.collapse_cursors();
         self.clamp_mouse(now);
     }
@@ -4624,13 +4467,13 @@ pub const Editor = struct {
     }
 
     pub fn insert(self: *Self, root: Buffer.Root, cursel: *CurSel, s: []const u8, allocator: Allocator) !Buffer.Root {
-        cursel.check_selection(root, self.metrics);
+        cursel.check_selection();
         // insert after the selection before deleting it, so that only cursors behind the replaced text are moved
         const replaced: ?Selection = if (cursel.selection) |sel_| blk: {
             var sel = sel_;
             sel.normalize();
             cursel.cursor = sel.end;
-            cursel.disable_selection_normal();
+            cursel.disable_selection();
             break :blk sel;
         } else null;
         var root_ = root;
@@ -4676,7 +4519,7 @@ pub const Editor = struct {
         clipboard.start_group();
         for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
             if (cursel.selection == null)
-                try self.select_line_at_cursor(root, cursel, .include_eol);
+                self.select_line_at_cursor(root, cursel, .include_eol);
             const cut_text, root = try self.cut_selection(root, cursel, clipboard.allocator);
             clipboard.add_chunk(cut_text);
         };
@@ -4692,7 +4535,7 @@ pub const Editor = struct {
         clipboard.start_group();
         for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
             const sel = if (cursel.selection) |sel| sel else blk: {
-                try self.select_line_at_cursor(root, cursel, .include_eol);
+                self.select_line_at_cursor(root, cursel, .include_eol);
                 break :blk cursel.selection orelse continue;
             };
             clipboard.add_chunk(try copy_selection(root, sel, clipboard.allocator, self.metrics));
@@ -4705,7 +4548,7 @@ pub const Editor = struct {
         const root = self.buf_root() catch return;
         const cursel = self.get_primary();
         const sel = if (cursel.selection) |sel| sel else blk: {
-            try self.select_line_at_cursor(root, cursel, .include_eol);
+            self.select_line_at_cursor(root, cursel, .include_eol);
             break :blk cursel.selection orelse return;
         };
         const text = try copy_selection(root, sel, self.allocator, self.metrics);
@@ -5071,7 +4914,7 @@ pub const Editor = struct {
                     }
                     sel.end = cursel.cursor;
                 } else {
-                    self.select_line_at_cursor(root, cursel, .include_eol) catch {};
+                    self.select_line_at_cursor(root, cursel, .include_eol);
                 }
             };
             self.collapse_cursors();
@@ -5088,7 +4931,7 @@ pub const Editor = struct {
             for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
                 const col = cursel.cursor.col;
                 const target = cursel.cursor.target;
-                try self.select_line_at_cursor(root, cursel, .include_eol);
+                self.select_line_at_cursor(root, cursel, .include_eol);
                 root = try self.delete_selection(root, cursel, b.allocator);
                 cursel.cursor.col = col;
                 cursel.cursor.target = target;
@@ -5127,7 +4970,7 @@ pub const Editor = struct {
                         .left => if (sel.is_reversed()) sel.end else sel.begin,
                         .right => if (sel.is_reversed()) sel.begin else sel.end,
                     };
-                    cursel.disable_selection(root, self.metrics);
+                    cursel.disable_selection();
                 } else {
                     try with_cursor_const(root, switch (direction) {
                         .left => move_cursor_left,
@@ -5659,7 +5502,7 @@ pub const Editor = struct {
     pub const add_cursor_all_matches_meta: Meta = .{ .description = "Add cursors to all highlighted matches" };
 
     fn add_cursors_to_cursel_line_ends(self: *Self, root: Buffer.Root, cursel: *CurSel) !void {
-        const sel = cursel.enable_selection(root, self.metrics);
+        const sel = cursel.enable_selection();
         sel.normalize();
         var row = sel.begin.row;
         while (row <= sel.end.row) : (row += 1) {
@@ -5802,7 +5645,7 @@ pub const Editor = struct {
         cursel.cursor = sel.begin;
         var add_eol = false;
         if (cursel.selection) |_| {
-            cursel.disable_selection(root, self.metrics);
+            cursel.disable_selection();
         } else {
             var test_eof = sel.end;
             test_eof.move_right(root, self.metrics) catch { // test for EOF
@@ -5838,7 +5681,7 @@ pub const Editor = struct {
 
         cursel.cursor = sel.end;
         if (cursel.selection) |_| {
-            cursel.disable_selection(root, self.metrics);
+            cursel.disable_selection();
         } else {
             var test_eof = sel.end;
             test_eof.move_right(root, self.metrics) catch { // test for EOF
@@ -5893,7 +5736,7 @@ pub const Editor = struct {
 
         cursel.cursor = sel.end;
         if (cursel.selection) |_| {
-            cursel.disable_selection(root, self.metrics);
+            cursel.disable_selection();
         } else {
             var test_eof = sel.end;
             test_eof.move_right(root, self.metrics) catch { // test for EOF
@@ -6104,7 +5947,7 @@ pub const Editor = struct {
         if (first == 0) return root;
         const off = first % self.indent_size;
         const cols = if (off == 0) self.indent_size else off;
-        const sel = cursel.enable_selection(root, self.metrics);
+        const sel = cursel.enable_selection();
         try sel.begin.move_to(root, sel.begin.row, first, self.metrics);
         try sel.end.move_to(root, sel.end.row, first - cols, self.metrics);
         var saved = false;
@@ -6416,8 +6259,7 @@ pub const Editor = struct {
     pub const cancel_meta: Meta = .{ .description = "Cancel current action" };
 
     pub fn enable_selection(self: *Self, _: Context) Result {
-        const root = try self.buf_root();
-        _ = self.get_primary().enable_selection(root, self.metrics);
+        _ = self.get_primary().enable_selection();
     }
     pub const enable_selection_meta: Meta = .{ .description = "Enable selection" };
 
@@ -6594,7 +6436,7 @@ pub const Editor = struct {
         self.cancel_all_selections();
         const primary = self.get_primary();
         const root = try self.buf_root();
-        const sel = primary.enable_selection(root, self.metrics);
+        const sel = primary.enable_selection();
         try expand_selection_to_all(root, sel, self.metrics);
         primary.cursor = sel.end;
         self.clamp(ctx.now);
@@ -6604,8 +6446,8 @@ pub const Editor = struct {
 
     fn select_word_at_cursor(self: *Self, cursel: *CurSel) error{Stop}!Selection {
         const root = try self.buf_root();
-        const sel = cursel.enable_selection(root, self.metrics);
-        defer cursel.check_selection(root, self.metrics);
+        const sel = cursel.enable_selection();
+        defer cursel.check_selection();
         sel.normalize();
         try move_cursor_word_begin(root, &sel.begin, self.metrics);
         move_cursor_word_end(root, &sel.end, self.metrics) catch {};
@@ -6613,8 +6455,8 @@ pub const Editor = struct {
         return sel.*;
     }
 
-    pub fn select_line_at_cursor(self: *Self, root: Buffer.Root, cursel: *CurSel, mode: enum { include_eol, exclude_eol, hold_cursor }) !void {
-        const sel = cursel.enable_selection(root, self.metrics);
+    pub fn select_line_at_cursor(self: *Self, root: Buffer.Root, cursel: *CurSel, mode: enum { include_eol, exclude_eol, hold_cursor }) void {
+        const sel = cursel.enable_selection();
         sel.normalize();
         try move_cursor_begin(root, &sel.begin, self.metrics);
         move_cursor_end(root, &sel.end, self.metrics) catch {};
@@ -6665,43 +6507,43 @@ pub const Editor = struct {
         if (node.isNull()) return node;
         var parent = node.getParent();
         if (parent.isNull()) return node;
-        const node_sel = CurSel.selection_from_node(node, root, metrics);
-        var parent_sel = CurSel.selection_from_node(parent, root, metrics);
+        const node_sel = selection_from_node(node, root, metrics);
+        var parent_sel = selection_from_node(parent, root, metrics);
         while (parent_sel.eql(node_sel)) {
             node = parent;
             parent = parent.getParent();
             if (parent.tree == null)
                 return node;
-            parent_sel = CurSel.selection_from_node(parent, root, metrics);
+            parent_sel = selection_from_node(parent, root, metrics);
         }
         return node;
     }
 
     fn top_node_at_cursel(self: *const Self, cursel: *const CurSel, root: Buffer.Root, metrics: Buffer.Metrics) error{Stop}!syntax.Node {
-        const sel = cursel.to_selection(root, metrics);
+        const sel = cursel.to_selection();
         return try self.top_node_at_selection(sel, root, metrics);
     }
 
     fn expand_selection_to_parent_node(self: *Self, root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) !void {
-        const sel = cursel.enable_selection(root, metrics).*;
+        const sel = cursel.enable_selection().*;
         var node = try self.top_node_at_selection(sel, root, metrics);
         if (node.isNull()) return error.Stop;
-        var node_sel = CurSel.selection_from_node(node, root, metrics);
-        if (!node_sel.eql(sel)) return cursel.select_node(node, root, metrics);
-        node = try cursel.select_parent_node(node, root, metrics);
+        var node_sel = selection_from_node(node, root, metrics);
+        if (!node_sel.eql(sel)) return select_node(cursel, node, root, metrics);
+        node = try select_parent_node(cursel, node, root, metrics);
         while (cursel.selection.?.eql(sel))
-            node = try cursel.select_parent_node(node, root, metrics);
+            node = try select_parent_node(cursel, node, root, metrics);
     }
 
     fn expand_selection_cursel(self: *Self, root: Buffer.Root, cursel: *CurSel, _: Allocator) error{Stop}!Buffer.Root {
-        cursel.check_selection(root, self.metrics);
+        cursel.check_selection();
         try if (cursel.selection) |_|
             self.expand_selection_to_parent_node(root, cursel, self.metrics) catch |e| switch (e) {
                 error.NotFound => error.Stop,
                 else => |e_| e_,
             }
         else
-            cursel.select_node(try self.top_node_at_cursel(cursel, root, self.metrics), root, self.metrics);
+            select_node(cursel, try self.top_node_at_cursel(cursel, root, self.metrics), root, self.metrics);
         return root;
     }
 
@@ -6715,28 +6557,28 @@ pub const Editor = struct {
     pub const expand_selection_meta: Meta = .{ .description = "Expand selection to AST parent node" };
 
     fn shrink_selection_to_child_node(self: *Self, root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) !void {
-        const sel = cursel.enable_selection(root, metrics).*;
+        const sel = cursel.enable_selection().*;
         const node = try self.node_at_selection(sel, root, metrics);
         if (node.isNull() or node.getChildCount() == 0) return error.Stop;
         const child = node.getChild(0);
         if (child.isNull()) return error.Stop;
-        return cursel.select_node(child, root, metrics);
+        return select_node(cursel, child, root, metrics);
     }
 
     fn shrink_selection_to_named_child_node(self: *Self, root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) !void {
-        const sel = cursel.enable_selection(root, metrics).*;
+        const sel = cursel.enable_selection().*;
         const node = try self.node_at_selection(sel, root, metrics);
         if (node.isNull() or node.getNamedChildCount() == 0) return error.Stop;
         const child = node.getNamedChild(0);
         if (child.isNull()) return error.Stop;
-        return cursel.select_node(child, root, metrics);
+        return select_node(cursel, child, root, metrics);
     }
 
     fn shrink_selection_cursel_unnamed(self: *Self, root: Buffer.Root, cursel: *CurSel, _: Allocator) error{Stop}!Buffer.Root {
         if (cursel.selection) |_|
             try self.shrink_selection_to_child_node(root, cursel, self.metrics)
         else
-            cursel.select_node(try self.top_node_at_cursel(cursel, root, self.metrics), root, self.metrics);
+            select_node(cursel, try self.top_node_at_cursel(cursel, root, self.metrics), root, self.metrics);
         return root;
     }
 
@@ -6744,7 +6586,7 @@ pub const Editor = struct {
         if (cursel.selection) |_|
             try self.shrink_selection_to_named_child_node(root, cursel, self.metrics)
         else
-            cursel.select_node(try self.top_node_at_cursel(cursel, root, self.metrics), root, self.metrics);
+            select_node(cursel, try self.top_node_at_cursel(cursel, root, self.metrics), root, self.metrics);
         return root;
     }
 
@@ -6768,7 +6610,7 @@ pub const Editor = struct {
         if (node.isNull()) return error.Stop;
         const sibling = syntax.Node.externs.ts_node_next_sibling(node);
         if (sibling.isNull()) return error.Stop;
-        return cursel.select_node(sibling, root, metrics);
+        return select_node(cursel, sibling, root, metrics);
     }
 
     fn select_next_named_sibling_node(self: *Self, root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) !void {
@@ -6776,7 +6618,7 @@ pub const Editor = struct {
         if (node.isNull()) return error.Stop;
         const sibling = syntax.Node.externs.ts_node_next_named_sibling(node);
         if (sibling.isNull()) return error.Stop;
-        return cursel.select_node(sibling, root, metrics);
+        return select_node(cursel, sibling, root, metrics);
     }
 
     pub fn select_next_sibling(self: *Self, ctx: Context) Result {
@@ -6785,13 +6627,13 @@ pub const Editor = struct {
         try self.send_editor_jump_source();
         const root = try self.buf_root();
         const cursel = self.get_primary();
-        cursel.check_selection(root, self.metrics);
+        cursel.check_selection();
         if (cursel.selection) |_| {
             try if (unnamed)
                 self.select_next_sibling_node(root, cursel, self.metrics)
             else
                 self.select_next_named_sibling_node(root, cursel, self.metrics);
-        } else cursel.select_node(try self.top_node_at_cursel(cursel, root, self.metrics), root, self.metrics);
+        } else select_node(cursel, try self.top_node_at_cursel(cursel, root, self.metrics), root, self.metrics);
         self.clamp(ctx.now);
         try self.send_editor_jump_destination();
     }
@@ -6802,7 +6644,7 @@ pub const Editor = struct {
         if (node.isNull()) return error.Stop;
         const sibling = syntax.Node.externs.ts_node_prev_sibling(node);
         if (sibling.isNull()) return error.Stop;
-        return cursel.select_node(sibling, root, metrics);
+        return select_node(cursel, sibling, root, metrics);
     }
 
     fn select_prev_named_sibling_node(self: *Self, root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) !void {
@@ -6810,7 +6652,7 @@ pub const Editor = struct {
         if (node.isNull()) return error.Stop;
         const sibling = syntax.Node.externs.ts_node_prev_named_sibling(node);
         if (sibling.isNull()) return error.Stop;
-        return cursel.select_node(sibling, root, metrics);
+        return select_node(cursel, sibling, root, metrics);
     }
 
     pub fn select_prev_sibling(self: *Self, ctx: Context) Result {
@@ -6819,7 +6661,7 @@ pub const Editor = struct {
         try self.send_editor_jump_source();
         const root = try self.buf_root();
         const cursel = self.get_primary();
-        cursel.check_selection(root, self.metrics);
+        cursel.check_selection();
         try if (unnamed)
             self.select_prev_sibling_node(root, cursel, self.metrics)
         else
@@ -7241,7 +7083,7 @@ pub const Editor = struct {
             root_ = self.collapse_trailing_ws_line(root_, row, b_allocator);
         const leading_ws_ = find_first_non_ws(root_, cursel.cursor.row, self.metrics);
         if (leading_ws_ > leading_ws and leading_ws_ > cursel.cursor.col) {
-            const sel = cursel.enable_selection(root_, self.metrics);
+            const sel = cursel.enable_selection();
             sel.* = .{
                 .begin = .{ .row = cursel.cursor.row, .col = cursel.cursor.col },
                 .end = .{ .row = cursel.cursor.row, .col = leading_ws_ },
@@ -7416,7 +7258,7 @@ pub const Editor = struct {
         for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
             if (cursel.selection) |_| {
                 root = try insert_pair_around_selection_close(self, root, cursel, chars_left, chars_right, b.allocator);
-                cursel.disable_selection(root, self.metrics);
+                cursel.disable_selection();
             } else blk: {
                 const egc, _, _ = cursel.cursor.egc_at(root, self.metrics) catch {
                     root = try self.insert(root, cursel, chars_right, b.allocator);
@@ -8101,10 +7943,7 @@ pub const Editor = struct {
         const col = cursor.col;
         for (self.matches.items) |*match_| if (match_.*) |*match| {
             if (match.has_selection) continue;
-            switch (tui.get_selection_style()) {
-                .normal => if (cursor.within(match.to_selection())) return match,
-                .inclusive => {},
-            }
+            if (cursor.within(match.to_selection())) return match;
             if (row < match.begin.row or (row == match.begin.row and col < match.begin.col)) return match;
         };
         return null;
@@ -9768,7 +9607,7 @@ pub const Editor = struct {
         } else {
             self.cancel_all_selections();
             self.cancel_all_matches();
-            const sel = primary.enable_selection(root, self.metrics);
+            const sel = primary.enable_selection();
             sel.begin = state.begin;
             sel.end = state.pos.cursor;
             if (state.old_primary_reversed) sel.reverse();
@@ -9846,7 +9685,7 @@ pub const Editor = struct {
     pub fn reflow(self: *Self, ctx: Context) Result {
         const b = try self.buf_for_update();
         if (!self.has_secondary_cursors()) if (self.get_primary().selection == null)
-            try self.select_line_at_cursor(b.root, self.get_primary(), .exclude_eol);
+            self.select_line_at_cursor(b.root, self.get_primary(), .exclude_eol);
         const root = try self.with_cursels_mut_once_arg(b.root, reflow_cursel, b.allocator, ctx);
         try self.update_buf(root, ctx.now);
         self.clamp(ctx.now);
@@ -9860,7 +9699,7 @@ pub const Editor = struct {
         if (cursel.selection) |*sel| {
             return sel;
         } else {
-            var sel = cursel.enable_selection(root, self.metrics);
+            var sel = cursel.enable_selection();
             try move_cursor_word_begin(root, &sel.begin, self.metrics);
             try move_cursor_word_end(root, &sel.end, self.metrics);
             return sel;
@@ -9918,7 +9757,7 @@ pub const Editor = struct {
         var root = root_;
         var saved = cursel.*;
         const sel = if (cursel.selection) |*sel| sel else ret: {
-            var sel = cursel.enable_selection(root, self.metrics);
+            var sel = cursel.enable_selection();
             move_cursor_right(root, &sel.end, self.metrics) catch return error.Stop;
             saved.cursor = sel.end;
             break :ret sel;

@@ -8,7 +8,6 @@
         "name": "NOR",
         "line_numbers": "relative",
         "cursor": "block",
-        "selection": "inclusive",
         "press": [
             ["ctrl+b", "move_scroll_page_up"],
             ["ctrl+f", "move_scroll_page_down"],
@@ -276,7 +275,6 @@
         "name": "SEL",
         "line_numbers": "relative",
         "cursor": "block",
-        "selection": "inclusive",
         "init_command": ["enable_selection"],
         "press": [
 

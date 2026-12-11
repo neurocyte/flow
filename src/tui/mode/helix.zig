@@ -24,6 +24,22 @@ pub fn deinit() void {
     commands.deinit();
 }
 
+fn enable_selection_normal(cursel: *CurSel) *Selection {
+    return cursel.enable_selection();
+}
+
+fn enable_selection(cursel: *CurSel, root: Buffer.Root, metrics: Buffer.Metrics) *Selection {
+    _ = root;
+    _ = metrics;
+    return cursel.enable_selection();
+}
+
+fn check_selection(cursel: *CurSel, root: Buffer.Root, metrics: Buffer.Metrics) void {
+    _ = root;
+    _ = metrics;
+    cursel.check_selection();
+}
+
 const Commands = command.Collection(cmds_);
 const cmds_ = struct {
     pub const Target = void;
@@ -242,7 +258,7 @@ const cmds_ = struct {
         _ = ctx.args.match(.{tp.extract(&repeat)}) catch false;
         while (repeat > 0) : (repeat -= 1) {
             for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-                const sel = cursel.enable_selection_normal();
+                const sel = enable_selection_normal(cursel);
                 sel.normalize();
 
                 try Editor.move_cursor_begin(root, &sel.begin, ed.metrics);
@@ -361,7 +377,7 @@ const cmds_ = struct {
         _ = ctx.args.match(.{tp.extract(&repeat)}) catch false;
         while (repeat > 0) : (repeat -= 1) {
             for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-                const sel = cursel.enable_selection(root, ed.metrics);
+                const sel = enable_selection(cursel, root, ed.metrics);
 
                 // handling left to right transition
                 const sel_begin: i32 = @intCast(sel.begin.col);
@@ -373,7 +389,7 @@ const cmds_ = struct {
 
                 try Editor.move_cursor_right(root, &sel.end, ed.metrics);
                 cursel.cursor = sel.end;
-                cursel.check_selection(root, ed.metrics);
+                check_selection(cursel, root, ed.metrics);
             };
         }
         ed.clamp(ctx.now);
@@ -404,7 +420,7 @@ const cmds_ = struct {
                     }
                 }
 
-                cursel.check_selection(root, ed.metrics);
+                check_selection(cursel, root, ed.metrics);
             };
         }
         ed.clamp(ctx.now);
@@ -636,7 +652,7 @@ fn select_inner_word(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics
     Editor.move_cursor_left_until(root, &prev, Editor.is_word_boundary_left, metrics);
     Editor.move_cursor_right_until(root, &next, Editor.is_word_boundary_right, metrics);
     try next.move_right(root, metrics);
-    const sel = cursel.enable_selection(root, metrics);
+    const sel = enable_selection(cursel, root, metrics);
     sel.begin = prev;
     sel.end = next;
     cursel.*.cursor = next;
@@ -649,7 +665,7 @@ fn select_inner_long_word(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Me
     Editor.move_cursor_left_until(root, &prev, is_long_word_boundary_left, metrics);
     Editor.move_cursor_right_until(root, &next, is_long_word_boundary_right, metrics);
     try next.move_right(root, metrics);
-    const sel = cursel.enable_selection_normal();
+    const sel = cursel.enable_selection();
     sel.begin = prev;
     sel.end = next;
     cursel.*.cursor = next;
@@ -697,7 +713,7 @@ fn select_around_word(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metric
     if (!cursel.cursor.test_at(root, Editor.is_word_char, metrics)) return;
     var expander = cursel.*;
     try select_inner_word(root, &expander, metrics);
-    const sel_e = expander.enable_selection(root, metrics);
+    const sel_e = enable_selection(&expander, root, metrics);
     var prev = sel_e.begin;
     var next = sel_e.end;
     if (next.test_at(root, is_tab_or_space, metrics)) {
@@ -712,7 +728,7 @@ fn select_around_word(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metric
             prev = sel_e.begin;
         }
     }
-    const sel = cursel.enable_selection(root, metrics);
+    const sel = enable_selection(cursel, root, metrics);
     sel.begin = prev;
     sel.end = next;
     cursel.*.cursor = next;
@@ -722,7 +738,7 @@ fn select_around_long_word(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.M
     if (cursel.cursor.test_at(root, Editor.is_whitespace, metrics)) return;
     var expander = cursel.*;
     try select_inner_long_word(root, &expander, metrics);
-    const sel_e = expander.enable_selection_normal();
+    const sel_e = expander.enable_selection();
     var prev = sel_e.begin;
     var next = sel_e.end;
     if (next.test_at(root, is_tab_or_space, metrics)) {
@@ -737,7 +753,7 @@ fn select_around_long_word(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.M
             prev = sel_e.begin;
         }
     }
-    const sel = cursel.enable_selection_normal();
+    const sel = cursel.enable_selection();
     sel.begin = prev;
     sel.end = next;
     cursel.*.cursor = next;
@@ -753,7 +769,7 @@ fn select_cursel_to_char_left_helix(root: Buffer.Root, cursel: *CurSel, ctx: com
         //At end of file, it's ok
     };
     moving_cursor.target = moving_cursor.col;
-    const sel = cursel.enable_selection(root, metrics);
+    const sel = enable_selection(cursel, root, metrics);
     sel.begin = begin;
     sel.end = moving_cursor;
     cursel.cursor = moving_cursor;
@@ -766,7 +782,7 @@ fn extend_cursel_to_char_left_helix(root: Buffer.Root, cursel: *CurSel, ctx: com
 
     //Character found, selecting
     moving_cursor.target = moving_cursor.col;
-    const sel = cursel.enable_selection(root, metrics);
+    const sel = enable_selection(cursel, root, metrics);
     if (sel.empty())
         sel.begin = begin;
     sel.end = moving_cursor;
@@ -783,7 +799,7 @@ fn select_cursel_till_char_left_helix(root: Buffer.Root, cursel: *CurSel, ctx: c
         //At end of file, it's ok
     };
     moving_cursor.target = moving_cursor.col;
-    const sel = cursel.enable_selection(root, metrics);
+    const sel = enable_selection(cursel, root, metrics);
     sel.begin = begin;
     sel.end = moving_cursor;
     cursel.cursor = moving_cursor;
@@ -796,7 +812,7 @@ fn extend_cursel_till_char_left_helix(root: Buffer.Root, cursel: *CurSel, ctx: c
 
     //Character found, selecting
     moving_cursor.target = moving_cursor.col;
-    const sel = cursel.enable_selection(root, metrics);
+    const sel = enable_selection(cursel, root, metrics);
     if (sel.empty())
         sel.begin = begin;
     sel.end = moving_cursor;
@@ -810,7 +826,7 @@ fn select_cursel_till_char_right_helix(root: Buffer.Root, cursel: *CurSel, ctx: 
 
     //Character found, selecting
     moving_cursor.target = moving_cursor.col;
-    const sel = cursel.enable_selection(root, metrics);
+    const sel = enable_selection(cursel, root, metrics);
     sel.begin = begin;
     sel.end = moving_cursor;
     cursel.cursor = moving_cursor;
@@ -823,7 +839,7 @@ fn extend_cursel_till_char_right_helix(root: Buffer.Root, cursel: *CurSel, ctx: 
 
     //Character found, selecting
     moving_cursor.target = moving_cursor.col;
-    const sel = cursel.enable_selection(root, metrics);
+    const sel = enable_selection(cursel, root, metrics);
     if (sel.empty())
         sel.begin = begin;
     sel.end = moving_cursor;
@@ -840,7 +856,7 @@ fn select_cursel_to_char_right_helix(root: Buffer.Root, cursel: *CurSel, ctx: co
         // We might be at end of file
     };
     moving_cursor.target = moving_cursor.col;
-    const sel = cursel.enable_selection(root, metrics);
+    const sel = enable_selection(cursel, root, metrics);
     sel.begin = begin;
     sel.end = moving_cursor;
     cursel.cursor = moving_cursor;
@@ -856,7 +872,7 @@ fn extend_cursel_to_char_right_helix(root: Buffer.Root, cursel: *CurSel, ctx: co
         // We might be at end of file
     };
     moving_cursor.target = moving_cursor.col;
-    const sel = cursel.enable_selection(root, metrics);
+    const sel = enable_selection(cursel, root, metrics);
     if (sel.empty())
         sel.begin = begin;
     sel.end = moving_cursor;
@@ -925,7 +941,7 @@ fn replace_cursel_with_character(ed: *Editor, root: Buffer.Root, cursel: *CurSel
     const saved = cursel.*;
     defer cursel.* = saved;
 
-    const selection = cursel.enable_selection(root, ed.metrics);
+    const selection = enable_selection(cursel, root, ed.metrics);
     selection.normalize();
 
     var sel_length: usize = 1;
@@ -959,9 +975,9 @@ fn surround_cursel_add(ed: *Editor, root: Buffer.Root, cursel: *CurSel, allocato
         return error.Stop;
 
     const enclose_pair = find_open_close_pair(encloser);
-    cursel.check_selection(root, ed.metrics);
+    check_selection(cursel, root, ed.metrics);
 
-    const sel = cursel.enable_selection(root, ed.metrics);
+    const sel = enable_selection(cursel, root, ed.metrics);
     const root_, const enclosed, const nudges = try surround_add(root, sel.*, enclose_pair.left, enclose_pair.right, allocator, ed.metrics);
     cursel.selection = enclosed;
     for (nudges) |nudge| ed.nudge_insert(nudge, cursel, encloser.len);
@@ -1083,7 +1099,7 @@ fn move_cursor_till_char_right_beyond_eol(root: Buffer.Root, cursor: *Cursor, me
 
 fn add_cursors_to_cursel_line_ends_helix(ed: *Editor, root: Buffer.Root, cursel: *CurSel) !void {
     const original_cursel = cursel.*;
-    const sel = cursel.enable_selection(root, ed.metrics);
+    const sel = enable_selection(cursel, root, ed.metrics);
     sel.normalize();
     var row = sel.begin.row;
     const is_multiline = sel.begin.row != sel.end.row;
@@ -1117,7 +1133,7 @@ fn add_cursors_to_cursel_line_ends_helix(ed: *Editor, root: Buffer.Root, cursel:
                         new_cursel.*.?.selection = the_sel;
                     }
                 } else {
-                    try ed.select_line_at_cursor(root, &new_cursel.*.?, .exclude_eol);
+                    ed.select_line_at_cursor(root, &new_cursel.*.?, .exclude_eol);
                     new_cursel.*.?.selection.?.end.target = new_cursel.*.?.selection.?.end.col;
                 }
                 new_cursel.*.?.cursor.target = new_cursel.*.?.cursor.col;
@@ -1138,7 +1154,7 @@ fn insert_before(editor: *Editor, root: Buffer.Root, cursel: *CurSel, text: []co
     var root_: Buffer.Root = root;
     const cursor: *Cursor = &cursel.cursor;
 
-    cursel.check_selection(root, editor.metrics);
+    check_selection(cursel, root, editor.metrics);
     if (cursel.selection) |sel_| {
         var sel = sel_;
         sel.normalize();
@@ -1151,7 +1167,7 @@ fn insert_before(editor: *Editor, root: Buffer.Root, cursel: *CurSel, text: []co
         cursor.move_begin();
     }
 
-    cursel.disable_selection_normal();
+    cursel.disable_selection();
     const begin = cursel.cursor;
     const before = root_;
     cursor.row, cursor.col, root_ = try root_.insert_chars(cursor.row, cursor.col, text, allocator, editor.metrics);
@@ -1165,7 +1181,7 @@ fn insert_replace_selection(editor: *Editor, root: Buffer.Root, cursel: *CurSel,
     // replaces the selection, if no selection, replaces the current
     // character and sets the selection to the replacement text
     var root_: Buffer.Root = root;
-    cursel.check_selection(root, editor.metrics);
+    check_selection(cursel, root, editor.metrics);
 
     if (cursel.selection == null) {
         // Select current character to replace it
@@ -1186,7 +1202,7 @@ fn insert_replace_selection(editor: *Editor, root: Buffer.Root, cursel: *CurSel,
 fn insert_after(editor: *Editor, root: Buffer.Root, cursel: *CurSel, text: []const u8, allocator: Allocator) !Buffer.Root {
     var root_: Buffer.Root = root;
     const cursor = &cursel.cursor;
-    cursel.check_selection(root, editor.metrics);
+    check_selection(cursel, root, editor.metrics);
     if (text[text.len - 1] == '\n') {
         move_cursor_carriage_return(root, cursel.*, cursor, editor.metrics) catch {};
     } else {
@@ -1199,7 +1215,7 @@ fn insert_after(editor: *Editor, root: Buffer.Root, cursel: *CurSel, text: []con
         }
     }
 
-    cursel.disable_selection_normal();
+    cursel.disable_selection();
     const begin = cursel.cursor;
     const before = root_;
     cursor.row, cursor.col, root_ = try root_.insert_chars(cursor.row, cursor.col, text, allocator, editor.metrics);
@@ -1374,7 +1390,7 @@ fn switch_to_lowercase_cursel(
     const saved = cursel.*;
     defer cursel.* = saved;
 
-    const selection = cursel.enable_selection(root, ed.metrics);
+    const selection = enable_selection(cursel, root, ed.metrics);
 
     const ucased = blk: {
         const selected_text = Editor.copy_selection(root, selection.*, allocator, ed.metrics) catch return error.Stop;

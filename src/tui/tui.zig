@@ -4240,10 +4240,6 @@ pub fn get_mouse_commands() keybind.MouseCommands {
     return .{};
 }
 
-pub fn get_selection_style() @import("Buffer").Selection.Style {
-    return if (current().input_mode_) |mode| mode.selection_style else .normal;
-}
-
 pub fn message(comptime fmt: anytype, args: anytype) void {
     var buf: [256]u8 = undefined;
     tp.self_pid().send(.{ "message", std.fmt.bufPrint(&buf, fmt, args) catch @panic("too large") }) catch {};

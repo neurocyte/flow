@@ -40,6 +40,7 @@ pub const Cursor = @import("Cursor.zig");
 pub const Nudge = @import("Nudge.zig");
 pub const View = @import("View.zig");
 pub const Selection = @import("Selection.zig");
+pub const CurSel = @import("CurSel.zig");
 
 pub const FindMode = @import("config").FindMode;
 pub const find_mode = struct {

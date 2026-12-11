@@ -8,7 +8,6 @@ const input = @import("input");
 const command = @import("command");
 const EventHandler = @import("EventHandler");
 const KeyEvent = input.KeyEvent;
-const SelectionStyle = @import("Buffer").Selection.Style;
 pub const CursorShape = @import("config").CursorShape;
 pub const KeybindMode = @import("config").KeybindMode;
 pub const KeybindUi = @import("config").KeybindUi;
@@ -103,7 +102,6 @@ const Handler = struct {
             .name = self.bindings.name,
             .line_numbers = self.bindings.line_numbers,
             .cursor_shape = self.bindings.cursor_shape,
-            .selection_style = self.bindings.selection_style,
             .mouse = self.bindings.mouse,
             .init_command = self.bindings.init_command,
             .deinit_command = self.bindings.deinit_command,
@@ -129,7 +127,6 @@ const Handler = struct {
         mode_.name = self.bindings.name;
         mode_.line_numbers = self.bindings.line_numbers;
         mode_.cursor_shape = self.bindings.cursor_shape;
-        mode_.selection_style = self.bindings.selection_style;
         mode_.mouse = self.bindings.mouse;
         mode_.init_command = self.bindings.init_command;
         mode_.deinit_command = self.bindings.deinit_command;
@@ -161,7 +158,6 @@ pub const Mode = struct {
     bindings: *const BindingSet,
     keybind_hints: *const KeybindHints,
     cursor_shape: ?CursorShape = null,
-    selection_style: SelectionStyle,
     mouse: MouseCommands = .{},
     init_command: ?Command = null,
     deinit_command: ?Command = null,
@@ -198,7 +194,6 @@ pub const Mode = struct {
         self.line_numbers = .inherit;
         self.keybind_hints = &.{};
         self.cursor_shape = null;
-        self.selection_style = .normal;
         self.mouse = .{};
         self.init_command = null;
         self.deinit_command = null;
@@ -869,7 +864,6 @@ const BindingSet = struct {
     config_section: []const u8,
     line_numbers: LineNumbers = .inherit,
     cursor_shape: ?CursorShape = null,
-    selection_style: SelectionStyle,
     mouse: MouseCommands = .{},
     insert_command: []const u8 = "",
     hints_map: KeybindHints = .{},
@@ -882,7 +876,7 @@ const BindingSet = struct {
     const OnMatchFailure = enum { insert, ignore, nothing };
 
     fn load(allocator: std.mem.Allocator, namespace_name: []const u8, config_section: []const u8, mode_bindings: std.json.Value, fallback: ?*const BindingSet, namespace: *Namespace, lines: ModeLines) (error{ OutOfMemory, WriteFailed } || parse_flow.ParseError || parse_vim.ParseError || std.json.ParseFromValueError)!@This() {
-        var self: @This() = .{ .name = undefined, .config_section = config_section, .selection_style = undefined };
+        var self: @This() = .{ .name = undefined, .config_section = config_section };
 
         const JsonConfig = struct {
             press: []const []const std.json.Value = &[_][]std.json.Value{},
@@ -897,7 +891,6 @@ const BindingSet = struct {
             inherits: ?[][]const u8 = null,
             inherit_prefix: ?[]const []const []const u8 = null,
             inherit_breakout: ?[]const []const []const u8 = null,
-            selection: ?SelectionStyle = null,
             init_command: ?[]const std.json.Value = null,
             deinit_command: ?[]const std.json.Value = null,
             mouse_click: ?[]const u8 = null,
@@ -916,7 +909,6 @@ const BindingSet = struct {
         self.name = try allocator.dupe(u8, parsed.value.name orelse if (inh) |f| f.name else namespace_name);
         self.line_numbers = parsed.value.line_numbers orelse if (inh) |f| f.line_numbers else .inherit;
         self.cursor_shape = parsed.value.cursor orelse if (inh) |f| f.cursor_shape else null;
-        self.selection_style = parsed.value.selection orelse if (inh) |f| f.selection_style else .normal;
         inline for (.{ "click", "double_click", "triple_click", "drag" }) |field| {
             @field(self.mouse, field) = if (@field(parsed.value, "mouse_" ++ field)) |name|
                 try allocator.dupe(u8, name)
@@ -1153,7 +1145,7 @@ const BindingSet = struct {
     }
 
     fn copy(allocator: std.mem.Allocator, config_section: []const u8, fallback: *const BindingSet) error{OutOfMemory}!@This() {
-        var self: @This() = .{ .name = fallback.name, .config_section = config_section, .selection_style = fallback.selection_style };
+        var self: @This() = .{ .name = fallback.name, .config_section = config_section };
         self.on_match_failure = fallback.on_match_failure;
         self.global_bindings = fallback.global_bindings;
         self.line_numbers = fallback.line_numbers;
@@ -1764,7 +1756,7 @@ test "match" {
 }
 
 test "json" {
-    var bindings: BindingSet = .{ .name = "test", .config_section = "test_section", .selection_style = .normal };
+    var bindings: BindingSet = .{ .name = "test", .config_section = "test_section" };
     _ = try bindings.process_key_event(input.KeyEvent.from_key('j'));
     _ = try bindings.process_key_event(input.KeyEvent.from_key('k'));
     _ = try bindings.process_key_event(input.KeyEvent.from_key('g'));

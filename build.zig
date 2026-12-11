@@ -583,6 +583,7 @@ pub fn build_exe(
             .{ .name = "FileStore", .module = FileStore_mod },
             .{ .name = "tracy", .module = tracy_mod },
             .{ .name = "cbor", .module = cbor_mod },
+            .{ .name = "cbor_sso", .module = cbor_sso_mod },
             .{ .name = "thespian", .module = thespian_mod },
             .{ .name = "TypedInt", .module = TypedInt_mod },
             .{ .name = "vaxis", .module = vaxis_mod },
