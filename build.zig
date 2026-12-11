@@ -1120,6 +1120,7 @@ pub fn build_exe(
     const keybind_mod = b.createModule(.{
         .root_source_file = b.path("src/keybind/keybind.zig"),
         .imports = &.{
+            .{ .name = "SessionContext", .module = SessionContext_mod },
             .{ .name = "soft_root", .module = soft_root_mod },
             .{ .name = "cbor", .module = cbor_mod },
             .{ .name = "command", .module = command_mod },
@@ -1144,6 +1145,7 @@ pub fn build_exe(
         tests.root_module.addImport("cbor", cbor_mod);
         tests.root_module.addImport("command", command_mod);
         tests.root_module.addImport("EventHandler", EventHandler_mod);
+        tests.root_module.addImport("SessionContext", SessionContext_mod);
         tests.root_module.addImport("input", input_mod);
         tests.root_module.addImport("thespian", thespian_mod);
         tests.root_module.addImport("log", log_mod);

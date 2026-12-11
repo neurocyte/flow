@@ -6,8 +6,8 @@ pub const ParseError = error{
     InvalidFormat,
 };
 
-var parse_error_buf: [256]u8 = undefined;
-pub var parse_error_message: []const u8 = "";
+threadlocal var parse_error_buf: [256]u8 = undefined;
+pub threadlocal var parse_error_message: []const u8 = "";
 
 fn parse_error_reset() void {
     parse_error_message = "";

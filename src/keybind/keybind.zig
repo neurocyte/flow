@@ -6,6 +6,7 @@ const root = @import("soft_root").root;
 
 const input = @import("input");
 const command = @import("command");
+const SessionContext = @import("SessionContext");
 const EventHandler = @import("EventHandler");
 const KeyEvent = input.KeyEvent;
 pub const CursorShape = @import("config").CursorShape;
@@ -24,12 +25,6 @@ const builtin_keybinds = std.StaticStringMap([]const u8).initComptime(.{
     .{ "emacs", @embedFile("builtin/emacs.json") },
 });
 
-pub var enable_match_events: bool = false;
-pub var enable_insert_events: bool = false;
-var integer_argument: ?usize = null;
-var mode_flag: KeybindMode = .normal;
-
-var commands: Commands = undefined;
 const Commands = command.Collection(struct {
     pub const Target = void;
     const Ctx = command.Context;
@@ -42,7 +37,7 @@ const Commands = command.Collection(struct {
             return error.InvalidIntegerParameterArgument;
         if (digit > 9)
             return error.InvalidIntegerParameterDigit;
-        integer_argument = if (integer_argument) |x| x * 10 + digit else digit;
+        state().integer_argument = if (state().integer_argument) |x| x * 10 + digit else digit;
     }
     pub const add_integer_argument_digit_meta: Meta = .{
         .description = "Add integer argument",
@@ -55,16 +50,19 @@ pub const FilterOptions = struct {
     ui: KeybindUi = .tui,
 };
 
-var filter_options: FilterOptions = .{};
+pub fn set_match_events(enable: bool) void {
+    state().enable_match_events = enable;
+    state().enable_insert_events = enable;
+}
 
 pub fn set_filter_options(options: FilterOptions) void {
-    filter_options = options;
+    state().filter_options = options;
 }
 
 pub fn init(mode_flag_: KeybindMode) !void {
-    mode_flag = mode_flag_;
+    state().mode_flag = mode_flag_;
     var v: void = {};
-    try commands.init(&v);
+    try state().commands.init(&v);
 }
 
 pub fn mode(mode_name: []const u8, allocator: std.mem.Allocator, opts: anytype) !Mode {
@@ -211,10 +209,10 @@ pub const Mode = struct {
     }
 
     pub fn current_key_event_sequence_bindings(self: *const Mode, allocator: std.mem.Allocator, select_mode: SelectMode) error{OutOfMemory}![]const Binding {
-        if (globals.current_sequence.items.len == 0) return &.{};
-        const bindings = try self.bindings.get_matches_for_key_event_sequence(allocator, globals.current_sequence.items, select_mode);
+        if (state().current_sequence.items.len == 0) return &.{};
+        const bindings = try self.bindings.get_matches_for_key_event_sequence(allocator, state().current_sequence.items, select_mode);
         if (!self.bindings.global_bindings) return bindings;
-        return with_global_bindings(allocator, bindings, globals.current_sequence.items, select_mode);
+        return with_global_bindings(allocator, bindings, state().current_sequence.items, select_mode);
     }
 };
 
@@ -249,14 +247,14 @@ pub fn get_namespace() []const u8 {
 }
 
 pub fn current_namespace() *const Namespace {
-    return globals.current_namespace orelse @panic("no keybind namespace set");
+    return state().current_namespace orelse @panic("no keybind namespace set");
 }
 
 fn get_or_load_namespace(namespace_name: []const u8) LoadError!*const Namespace {
-    const allocator = globals_allocator;
-    return globals.namespaces.getPtr(namespace_name) orelse blk: {
+    const allocator = namespace_allocator();
+    return state().namespaces.getPtr(namespace_name) orelse blk: {
         const namespace = try Namespace.load(allocator, namespace_name);
-        const result = try globals.namespaces.getOrPut(allocator, try allocator.dupe(u8, namespace_name));
+        const result = try state().namespaces.getOrPut(allocator, try allocator.dupe(u8, namespace_name));
         std.debug.assert(result.found_existing == false);
         result.value_ptr.* = namespace;
         break :blk result.value_ptr;
@@ -264,10 +262,10 @@ fn get_or_load_namespace(namespace_name: []const u8) LoadError!*const Namespace 
 }
 
 fn get_or_load_builtin_namespace(namespace_name: []const u8) LoadError!*const Namespace {
-    const allocator = globals_allocator;
-    return globals.builtin_namespaces.getPtr(namespace_name) orelse blk: {
+    const allocator = namespace_allocator();
+    return state().builtin_namespaces.getPtr(namespace_name) orelse blk: {
         const namespace = try Namespace.load_builtin(allocator, namespace_name);
-        const result = try globals.builtin_namespaces.getOrPut(allocator, try allocator.dupe(u8, namespace_name));
+        const result = try state().builtin_namespaces.getOrPut(allocator, try allocator.dupe(u8, namespace_name));
         std.debug.assert(result.found_existing == false);
         result.value_ptr.* = namespace;
         break :blk result.value_ptr;
@@ -276,10 +274,10 @@ fn get_or_load_builtin_namespace(namespace_name: []const u8) LoadError!*const Na
 
 pub fn set_namespace(namespace_name: []const u8) LoadError!void {
     const new_namespace = try get_or_load_namespace(namespace_name);
-    if (globals.current_namespace) |old_namespace|
+    if (state().current_namespace) |old_namespace|
         if (old_namespace.deinit_command) |deinit_command|
             deinit_command.execute_const();
-    globals.current_namespace = new_namespace;
+    state().current_namespace = new_namespace;
     if (new_namespace.init_command) |init_command|
         init_command.execute_const();
 }
@@ -302,7 +300,7 @@ fn get_builtin_mode(namespace: *const Namespace, mode_name: []const u8) LoadErro
         else => return e,
     };
     const builtin_mode = builtin_namespace.modes.getEntry(mode_name) orelse return null;
-    const reported = try globals.missing_modes.getOrPut(globals_allocator, builtin_mode.key_ptr.*);
+    const reported = try state().missing_modes.getOrPut(state_allocator(), builtin_mode.key_ptr.*);
     if (!reported.found_existing)
         log.err("mode '{s}' is missing in keybindings '{s}', using the builtin mode", .{ mode_name, namespace.name });
     return builtin_mode.value_ptr;
@@ -322,19 +320,19 @@ pub const LoadFailure = struct {
 fn add_load_failure(namespace_name: []const u8, location: LoadFailure.Location, err: LoadError) void {
     var file_path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const file_path = root.get_keybind_namespace_file_name(namespace_name, &file_path_buf) catch namespace_name;
-    const allocator = globals_allocator;
+    const allocator = state_allocator();
     const file_path_ = allocator.dupe(u8, file_path) catch return;
-    globals.load_failures.append(allocator, .{ .file_path = file_path_, .location = location, .err = err }) catch
+    state().load_failures.append(allocator, .{ .file_path = file_path_, .location = location, .err = err }) catch
         allocator.free(file_path_);
 }
 
 pub fn load_failures() []const LoadFailure {
-    return globals.load_failures.items;
+    return state().load_failures.items;
 }
 
 pub fn clear_load_failures() void {
-    for (globals.load_failures.items) |failure| globals_allocator.free(failure.file_path);
-    globals.load_failures.clearRetainingCapacity();
+    for (state().load_failures.items) |failure| state_allocator().free(failure.file_path);
+    state().load_failures.clearRetainingCapacity();
 }
 
 pub const LoadError = (error{ NotFound, NotAnObject, WriteFailed } || std.json.ParseError(std.json.Scanner) || parse_flow.ParseError || parse_vim.ParseError || std.json.ParseFromValueError);
@@ -515,9 +513,9 @@ const Command = struct {
             command.get_id_cache(self.command, &self.command_id);
         var buf: [2048]u8 = undefined;
         @memcpy(buf[0..self.args.len], self.args);
-        if (integer_argument) |int_arg| {
+        if (state().integer_argument) |int_arg| {
             if (cbor.match(self.args, .{}) catch false and has_integer_argument(id)) {
-                integer_argument = null;
+                state().integer_argument = null;
                 try command.execute(id, self.command, command.fmt(.{int_arg}));
                 return;
             }
@@ -539,20 +537,20 @@ const Command = struct {
 
     fn load(allocator: std.mem.Allocator, tokens: []const std.json.Value) (error{WriteFailed} || parse_flow.ParseError || parse_vim.ParseError)!Command {
         if (tokens.len == 0) return error.InvalidFormat;
-        var state: enum { command, args } = .command;
+        var parse_state: enum { command, args } = .command;
         var args: std.ArrayList(std.json.Value) = .empty;
         defer args.deinit(allocator);
         var command_: []const u8 = &[_]u8{};
 
         for (tokens) |token| {
-            switch (state) {
+            switch (parse_state) {
                 .command => {
                     if (token != .string) {
                         log.err("ERROR: invalid command token {any}", .{token});
                         return error.InvalidFormat;
                     }
                     command_ = try allocator.dupe(u8, token.string);
-                    state = .args;
+                    parse_state = .args;
                 },
                 .args => {
                     switch (token) {
@@ -736,7 +734,8 @@ pub fn index_of_string(keys: []const []const u8, key: []const u8) ?usize {
 const max_key_sequence_time_interval = 1500;
 const max_input_buffer_size = 4096;
 
-var globals: struct {
+const State = struct {
+    namespace_arena: ?std.heap.ArenaAllocator = null,
     namespaces: NamespaceMap = .{},
     builtin_namespaces: NamespaceMap = .{},
     current_namespace: ?*const Namespace = null,
@@ -750,8 +749,39 @@ var globals: struct {
     current_sequence_egc: std.ArrayList(u8) = .empty,
     global_bindings: std.ArrayList(*GlobalBinding) = .empty,
     next_global_id: GlobalId = 1,
-} = .{};
-const globals_allocator = std.heap.c_allocator;
+    enable_match_events: bool = false,
+    enable_insert_events: bool = false,
+    integer_argument: ?usize = null,
+    mode_flag: KeybindMode = .normal,
+    filter_options: FilterOptions = .{},
+    commands: Commands = undefined,
+
+    pub fn deinit(self: *State, allocator: std.mem.Allocator) void {
+        for (self.load_failures.items) |failure| allocator.free(failure.file_path);
+        self.load_failures.deinit(allocator);
+        self.missing_modes.deinit(allocator);
+        self.input_buffer.deinit(allocator);
+        self.current_sequence.deinit(allocator);
+        self.current_sequence_egc.deinit(allocator);
+        for (self.global_bindings.items) |global| global.destroy(allocator);
+        self.global_bindings.deinit(allocator);
+        if (self.namespace_arena) |*arena| arena.deinit();
+    }
+};
+
+fn state() *State {
+    return SessionContext.current().state(State);
+}
+
+fn state_allocator() std.mem.Allocator {
+    return SessionContext.current().allocator;
+}
+
+fn namespace_allocator() std.mem.Allocator {
+    const s = state();
+    if (s.namespace_arena == null) s.namespace_arena = .init(state_allocator());
+    return s.namespace_arena.?.allocator();
+}
 
 pub const GlobalId = u32;
 pub const GlobalBindError = error{ InvalidKeybind, ShadowsInsertMode, OutOfMemory };
@@ -760,21 +790,21 @@ const GlobalBinding = struct {
     id: GlobalId,
     binding: Binding,
 
-    fn destroy(self: *GlobalBinding) void {
-        globals_allocator.free(self.binding.key_events);
+    fn destroy(self: *GlobalBinding, allocator: std.mem.Allocator) void {
+        allocator.free(self.binding.key_events);
         for (self.binding.commands) |cmd| {
-            globals_allocator.free(cmd.command);
-            globals_allocator.free(cmd.args);
+            allocator.free(cmd.command);
+            allocator.free(cmd.args);
         }
-        globals_allocator.free(self.binding.commands);
-        globals_allocator.free(self.binding.description);
-        globals_allocator.free(self.binding.source_info.mode);
-        globals_allocator.destroy(self);
+        allocator.free(self.binding.commands);
+        allocator.free(self.binding.description);
+        allocator.free(self.binding.source_info.mode);
+        allocator.destroy(self);
     }
 };
 
 pub fn add_global_binding(keys: []const u8, command_name: []const u8, args: []const u8, description: []const u8, source: []const u8) GlobalBindError!GlobalId {
-    const allocator = globals_allocator;
+    const allocator = state_allocator();
     const key_events = parse_flow.parse_key_events(allocator, keys) catch |e| {
         if (!builtin.is_test)
             log.warn("invalid global keybind '{s}': {s} {s}", .{ keys, @errorName(e), parse_flow.parse_error_message });
@@ -794,7 +824,7 @@ pub fn add_global_binding(keys: []const u8, command_name: []const u8, args: []co
     const source_ = try allocator.dupe(u8, source);
     errdefer allocator.free(source_);
 
-    const id = globals.next_global_id;
+    const id = state().next_global_id;
     const global = try allocator.create(GlobalBinding);
     errdefer allocator.destroy(global);
     global.* = .{
@@ -806,15 +836,15 @@ pub fn add_global_binding(keys: []const u8, command_name: []const u8, args: []co
             .source_info = .{ .mode = source_ },
         },
     };
-    try globals.global_bindings.append(allocator, global);
-    globals.next_global_id += 1;
+    try state().global_bindings.append(allocator, global);
+    state().next_global_id += 1;
     return id;
 }
 
 pub fn remove_global_binding(id: GlobalId) void {
-    for (globals.global_bindings.items, 0..) |global, i| if (global.id == id) {
-        _ = globals.global_bindings.orderedRemove(i);
-        global.destroy();
+    for (state().global_bindings.items, 0..) |global, i| if (global.id == id) {
+        _ = state().global_bindings.orderedRemove(i);
+        global.destroy(state_allocator());
         return;
     };
 }
@@ -827,7 +857,7 @@ fn with_global_bindings(
 ) error{OutOfMemory}![]const Binding {
     var extra: std.ArrayList(Binding) = .empty;
     defer extra.deinit(allocator);
-    for (globals.global_bindings.items) |global| {
+    for (state().global_bindings.items) |global| {
         if (!select(select_mode, &global.binding)) continue;
         if (sequence) |seq| switch (global.binding.match(seq)) {
             .matched, .match_possible => {},
@@ -1104,9 +1134,9 @@ const BindingSet = struct {
             const key = field.key_ptr.*;
             const value = field.value_ptr.*;
             const field_matched = if (std.mem.eql(u8, key, "os"))
-                match_filter_values(std.Target.Os.Tag, mode_name, key, value, filter_options.os) orelse return false
+                match_filter_values(std.Target.Os.Tag, mode_name, key, value, state().filter_options.os) orelse return false
             else if (std.mem.eql(u8, key, "ui"))
-                match_filter_values(KeybindUi, mode_name, key, value, filter_options.ui) orelse return false
+                match_filter_values(KeybindUi, mode_name, key, value, state().filter_options.ui) orelse return false
             else {
                 log.info("{s}: unknown keybind filter '{s}', binding skipped", .{ mode_name, key });
                 return false;
@@ -1241,24 +1271,24 @@ const BindingSet = struct {
     }
 
     fn insert_bytes(self: *const @This(), bytes: []const u8) !void {
-        if (globals.input_buffer.items.len + 4 > max_input_buffer_size)
+        if (state().input_buffer.items.len + 4 > max_input_buffer_size)
             try self.flush();
-        try globals.input_buffer.appendSlice(globals_allocator, bytes);
+        try state().input_buffer.appendSlice(state_allocator(), bytes);
     }
 
     fn flush(self: *const @This()) !void {
-        if (globals.input_buffer.items.len > 0) {
-            defer globals.input_buffer.clearRetainingCapacity();
-            if (!std.mem.eql(u8, self.insert_command, globals.insert_command)) {
-                globals.insert_command = self.insert_command;
-                globals.insert_command_id = null;
+        if (state().input_buffer.items.len > 0) {
+            defer state().input_buffer.clearRetainingCapacity();
+            if (!std.mem.eql(u8, self.insert_command, state().insert_command)) {
+                state().insert_command = self.insert_command;
+                state().insert_command_id = null;
             }
-            if (enable_insert_events)
-                self.send_insert_event(globals.insert_command, globals.input_buffer.items);
-            const id = globals.insert_command_id orelse
-                command.get_id_cache(globals.insert_command, &globals.insert_command_id);
+            if (state().enable_insert_events)
+                self.send_insert_event(state().insert_command, state().input_buffer.items);
+            const id = state().insert_command_id orelse
+                command.get_id_cache(state().insert_command, &state().insert_command_id);
             if (!builtin.is_test) {
-                try command.execute(id, globals.insert_command, command.fmt(.{globals.input_buffer.items}));
+                try command.execute(id, state().insert_command, command.fmt(.{state().input_buffer.items}));
             }
         }
     }
@@ -1281,15 +1311,15 @@ const BindingSet = struct {
         })) {
             const key_event = input.KeyEvent.from_message(event, keypress, keypress_shifted, text, modifiers);
             if (self.process_key_event(key_event) catch |e| return tp.exit_error(e, @errorReturnTrace())) |binding| {
-                if (enable_match_events)
+                if (state().enable_match_events)
                     self.send_match_event(if (key_event.event != input.event.release)
-                        globals.current_sequence.items
+                        state().current_sequence.items
                     else
                         &[_]KeyEvent{key_event}, binding);
 
                 if (key_event.event != input.event.release) {
-                    globals.current_sequence.clearRetainingCapacity();
-                    globals.current_sequence_egc.clearRetainingCapacity();
+                    state().current_sequence.clearRetainingCapacity();
+                    state().current_sequence_egc.clearRetainingCapacity();
                 }
 
                 for (binding.commands) |*cmd| try cmd.execute();
@@ -1333,7 +1363,7 @@ const BindingSet = struct {
             input.key.left_shift, input.key.right_shift => 0,
             input.key.left_super, input.key.right_super => 0,
             input.key.iso_level_3_shift, input.key.iso_level_5_shift => 0,
-            else => switch (mode_flag) {
+            else => switch (state().mode_flag) {
                 .ignore_alt_text_modifiers, .ignore_alt_text_modifiers_ghostty => |m| if (text.len == 0 or switch (m) {
                     .ignore_alt_text_modifiers => std.mem.eql(u8, text, codepoint),
                     .ignore_alt_text_modifiers_ghostty => is_unmodified_text(key_event, text),
@@ -1353,24 +1383,24 @@ const BindingSet = struct {
 
         //clear key history if enough time has passed since last key press
         const timestamp = root.get_now().toMilliseconds();
-        if (globals.last_key_event_timestamp_ms - timestamp > max_key_sequence_time_interval) {
+        if (state().last_key_event_timestamp_ms - timestamp > max_key_sequence_time_interval) {
             try self.terminate_sequence(.timeout);
         }
-        globals.last_key_event_timestamp_ms = timestamp;
+        state().last_key_event_timestamp_ms = timestamp;
 
-        if (globals.current_sequence.items.len > 0 and input.is_modifier(key_event.key))
+        if (state().current_sequence.items.len > 0 and input.is_modifier(key_event.key))
             return null;
 
-        try globals.current_sequence.append(globals_allocator, key_event);
+        try state().current_sequence.append(state_allocator(), key_event);
         if ((key_event.modifiers & ~(input.mod.shift | input.mod.caps_lock) == 0) and !input.is_non_input_key(key_event.key)) {
             const bytes = if (text.len > 0) text else codepoint;
-            try globals.current_sequence_egc.appendSlice(globals_allocator, bytes);
+            try state().current_sequence_egc.appendSlice(state_allocator(), bytes);
         }
 
         var all_matches_impossible = true;
 
         for (self.press.items) |*binding| {
-            switch (binding.match(globals.current_sequence.items)) {
+            switch (binding.match(state().current_sequence.items)) {
                 .matched => return binding,
                 .match_possible => {
                     all_matches_impossible = false;
@@ -1381,8 +1411,8 @@ const BindingSet = struct {
         if (!all_matches_impossible) return null;
 
         var global_impossible = true;
-        if (self.global_bindings) for (globals.global_bindings.items) |global| {
-            switch (global.binding.match(globals.current_sequence.items)) {
+        if (self.global_bindings) for (state().global_bindings.items) |global| {
+            switch (global.binding.match(state().current_sequence.items)) {
                 .matched => return &global.binding,
                 .match_possible => {
                     global_impossible = false;
@@ -1411,19 +1441,19 @@ const BindingSet = struct {
     fn terminate_sequence(self: *const @This(), abort_type: AbortType) anyerror!void {
         if (abort_type == .match_impossible) {
             switch (self.on_match_failure) {
-                .insert => if (globals.current_sequence_egc.items.len > 0)
-                    try self.insert_bytes(globals.current_sequence_egc.items)
+                .insert => if (state().current_sequence_egc.items.len > 0)
+                    try self.insert_bytes(state().current_sequence_egc.items)
                 else
                     log_keyhints_message(),
                 .ignore => log_keyhints_message(),
                 .nothing => {},
             }
-            globals.current_sequence.clearRetainingCapacity();
-            globals.current_sequence_egc.clearRetainingCapacity();
+            state().current_sequence.clearRetainingCapacity();
+            state().current_sequence_egc.clearRetainingCapacity();
         } else if (abort_type == .timeout) {
-            try self.insert_bytes(globals.current_sequence_egc.items);
-            globals.current_sequence_egc.clearRetainingCapacity();
-            globals.current_sequence.clearRetainingCapacity();
+            try self.insert_bytes(state().current_sequence_egc.items);
+            state().current_sequence_egc.clearRetainingCapacity();
+            state().current_sequence.clearRetainingCapacity();
         }
     }
 
@@ -1457,8 +1487,8 @@ const BindingSet = struct {
     }
 
     fn log_keyhints_message() void {
-        const namespace = globals.current_namespace orelse return;
-        for (globals.current_sequence.items) |item| switch (item.key) {
+        const namespace = state().current_namespace orelse return;
+        for (state().current_sequence.items) |item| switch (item.key) {
             input.key.left_control, input.key.right_control => return,
             input.key.left_alt, input.key.right_alt => return,
             input.key.left_shift, input.key.right_shift => return,
@@ -1669,27 +1699,27 @@ pub fn key_event_sequence_long_fmt(key_events: []const KeyEvent) KeyEventSequenc
 }
 
 pub fn current_key_event_sequence_fmt() KeyEventSequenceFmt {
-    return .{ .key_events = globals.current_sequence.items };
+    return .{ .key_events = state().current_sequence.items };
 }
 
 pub fn current_key_event_sequence_long_fmt() KeyEventSequenceLongFmt {
-    return .{ .key_events = globals.current_sequence.items };
+    return .{ .key_events = state().current_sequence.items };
 }
 
 pub fn key_event_sequence_pending() bool {
-    return globals.current_sequence.items.len > 0;
+    return state().current_sequence.items.len > 0;
 }
 
 pub fn current_integer_argument() ?usize {
-    return integer_argument;
+    return state().integer_argument;
 }
 
 pub fn clear_integer_argument() void {
-    integer_argument = null;
+    state().integer_argument = null;
 }
 
 pub fn set_integer_argument(value: ?usize) void {
-    integer_argument = value;
+    state().integer_argument = value;
 }
 
 const expectEqual = std.testing.expectEqual;
@@ -1711,6 +1741,8 @@ const parse_test_cases = .{
 };
 
 test "parse" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     const alloc = std.testing.allocator;
     inline for (parse_test_cases) |case| {
         const parsed = try parse_vim.parse_key_events(alloc, case[0]);
@@ -1741,6 +1773,8 @@ const match_test_cases = .{
 };
 
 test "match" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     const alloc = std.testing.allocator;
     inline for (match_test_cases) |case| {
         const events = try parse_vim.parse_key_events(alloc, case[0]);
@@ -1756,6 +1790,8 @@ test "match" {
 }
 
 test "json" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     var bindings: BindingSet = .{ .name = "test", .config_section = "test_section" };
     _ = try bindings.process_key_event(input.KeyEvent.from_key('j'));
     _ = try bindings.process_key_event(input.KeyEvent.from_key('k'));
@@ -1765,16 +1801,16 @@ test "json" {
 }
 
 fn reset_namespaces_for_test() void {
-    globals.namespaces.clearRetainingCapacity();
-    globals.builtin_namespaces.clearRetainingCapacity();
-    globals.current_namespace = null;
+    state().namespaces.clearRetainingCapacity();
+    state().builtin_namespaces.clearRetainingCapacity();
+    state().current_namespace = null;
 }
 
 fn load_test_namespace(name: []const u8, json: []const u8) !*const Namespace {
-    const allocator = globals_allocator;
+    const allocator = namespace_allocator();
     const namespace = try Namespace.load_parsed(allocator, name, name, json, false, null);
-    try globals.namespaces.put(allocator, try allocator.dupe(u8, name), namespace);
-    return globals.namespaces.getPtr(name).?;
+    try state().namespaces.put(allocator, try allocator.dupe(u8, name), namespace);
+    return state().namespaces.getPtr(name).?;
 }
 
 fn test_command_for(bs: *const BindingSet, key_string: []const u8) !?[]const u8 {
@@ -1794,10 +1830,10 @@ fn test_command_for(bs: *const BindingSet, key_string: []const u8) !?[]const u8 
 }
 
 fn reset_global_bindings_for_test() void {
-    while (globals.global_bindings.items.len > 0)
-        remove_global_binding(globals.global_bindings.items[0].id);
-    globals.current_sequence.clearRetainingCapacity();
-    globals.current_sequence_egc.clearRetainingCapacity();
+    while (state().global_bindings.items.len > 0)
+        remove_global_binding(state().global_bindings.items[0].id);
+    state().current_sequence.clearRetainingCapacity();
+    state().current_sequence_egc.clearRetainingCapacity();
 }
 
 fn test_bindings(comptime json: []const u8) !BindingSet {
@@ -1818,14 +1854,16 @@ fn feed(bs: *const BindingSet, keys: []const u8) !?[]const u8 {
         last = null;
         if (try bs.process_key_event(event)) |binding| {
             last = binding.commands[0].command;
-            globals.current_sequence.clearRetainingCapacity();
-            globals.current_sequence_egc.clearRetainingCapacity();
+            state().current_sequence.clearRetainingCapacity();
+            state().current_sequence_egc.clearRetainingCapacity();
         }
     }
     return last;
 }
 
 test "ignore_alt_text_modifiers matches the layout text" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     var bs = try test_bindings(
         \\  "normal": { "syntax": "flow", "on_match_failure": "ignore", "press": [
         \\    ["(", "paren"], ["{", "brace"], ["[", "bracket"], ["8", "eight"],
@@ -1834,9 +1872,9 @@ test "ignore_alt_text_modifiers matches the layout text" {
     );
     reset_global_bindings_for_test();
     defer reset_global_bindings_for_test();
-    const previous_mode = mode_flag;
-    defer mode_flag = previous_mode;
-    mode_flag = .ignore_alt_text_modifiers;
+    const previous_mode = state().mode_flag;
+    defer state().mode_flag = previous_mode;
+    state().mode_flag = .ignore_alt_text_modifiers;
 
     const Case = struct { event: KeyEvent, command: []const u8, egc: []const u8 };
     const cases = [_]Case{
@@ -1851,11 +1889,13 @@ test "ignore_alt_text_modifiers matches the layout text" {
         reset_global_bindings_for_test();
         const binding = try bs.process_key_event(case.event);
         try std.testing.expectEqualStrings(case.command, binding.?.commands[0].command);
-        try std.testing.expectEqualStrings(case.egc, globals.current_sequence_egc.items);
+        try std.testing.expectEqualStrings(case.egc, state().current_sequence_egc.items);
     }
 }
 
 test "ignore_alt_text_modifiers_ghostty matches the layout text" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     var bs = try test_bindings(
         \\  "normal": { "syntax": "flow", "on_match_failure": "ignore", "press": [
         \\    ["(", "paren"], ["{", "brace"], ["[", "bracket"], ["!", "bang"], ["8", "eight"],
@@ -1864,9 +1904,9 @@ test "ignore_alt_text_modifiers_ghostty matches the layout text" {
     );
     reset_global_bindings_for_test();
     defer reset_global_bindings_for_test();
-    const previous_mode = mode_flag;
-    defer mode_flag = previous_mode;
-    mode_flag = .ignore_alt_text_modifiers_ghostty;
+    const previous_mode = state().mode_flag;
+    defer state().mode_flag = previous_mode;
+    state().mode_flag = .ignore_alt_text_modifiers_ghostty;
 
     const Case = struct { event: KeyEvent, command: ?[]const u8, egc: []const u8 };
     const cases = [_]Case{
@@ -1892,11 +1932,13 @@ test "ignore_alt_text_modifiers_ghostty matches the layout text" {
             try std.testing.expectEqualStrings(expected, binding.?.commands[0].command)
         else
             try std.testing.expect(binding == null);
-        try std.testing.expectEqualStrings(case.egc, globals.current_sequence_egc.items);
+        try std.testing.expectEqualStrings(case.egc, state().current_sequence_egc.items);
     }
 }
 
 test "global keybind fires when the mode has no match" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     var bs = try test_bindings(
         \\  "normal": { "syntax": "flow", "on_match_failure": "ignore", "press": [
         \\    ["ctrl+a", "cmd_mode"]
@@ -1911,6 +1953,8 @@ test "global keybind fires when the mode has no match" {
 }
 
 test "mode keybind wins over a global on the same keys" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     var bs = try test_bindings(
         \\  "normal": { "syntax": "flow", "on_match_failure": "ignore", "press": [
         \\    ["ctrl+alt+a ctrl+alt+g", "cmd_mode"]
@@ -1924,6 +1968,8 @@ test "mode keybind wins over a global on the same keys" {
 }
 
 test "a live mode prefix defers the global until the mode chord dies" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     var bs = try test_bindings(
         \\  "normal": { "syntax": "flow", "on_match_failure": "ignore", "press": [
         \\    ["ctrl+alt+a ctrl+alt+x", "cmd_mode"]
@@ -1938,6 +1984,8 @@ test "a live mode prefix defers the global until the mode chord dies" {
 }
 
 test "a global prefix keeps the sequence open" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     var bs = try test_bindings(
         \\  "normal": { "syntax": "flow", "on_match_failure": "ignore", "press": [
         \\    ["ctrl+a", "cmd_mode"]
@@ -1950,11 +1998,13 @@ test "a global prefix keeps the sequence open" {
     // the mode cannot match ctrl+alt+a, but the global still can: the
     // sequence must survive for the second key to complete it
     try expectEqual(@as(?[]const u8, null), try feed(&bs, "ctrl+alt+a"));
-    try expectEqual(@as(usize, 1), globals.current_sequence.items.len);
+    try expectEqual(@as(usize, 1), state().current_sequence.items.len);
     try std.testing.expectEqualStrings("cmd_global", (try feed(&bs, "ctrl+alt+g")).?);
 }
 
 test "an unmatched key still terminates the sequence" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     var bs = try test_bindings(
         \\  "normal": { "syntax": "flow", "on_match_failure": "ignore", "press": [
         \\    ["ctrl+a", "cmd_mode"]
@@ -1965,10 +2015,12 @@ test "an unmatched key still terminates the sequence" {
     _ = try add_global_binding("ctrl+alt+a ctrl+alt+g", "cmd_global", "", "", "");
 
     try expectEqual(@as(?[]const u8, null), try feed(&bs, "ctrl+b"));
-    try expectEqual(@as(usize, 0), globals.current_sequence.items.len);
+    try expectEqual(@as(usize, 0), state().current_sequence.items.len);
 }
 
 test "remove_global_binding only removes its own id" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     var bs = try test_bindings(
         \\  "normal": { "syntax": "flow", "on_match_failure": "ignore", "press": [
         \\    ["ctrl+a", "cmd_mode"]
@@ -1988,15 +2040,19 @@ test "remove_global_binding only removes its own id" {
 }
 
 test "a global may not start on a text producing key" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     defer reset_global_bindings_for_test();
     reset_global_bindings_for_test();
     try std.testing.expectError(error.ShadowsInsertMode, add_global_binding("g g", "cmd_global", "", "", ""));
     try std.testing.expectError(error.ShadowsInsertMode, add_global_binding("shift+g", "cmd_global", "", "", ""));
     try std.testing.expectError(error.InvalidKeybind, add_global_binding("ctrl+nonsense", "cmd_global", "", "", ""));
-    try expectEqual(@as(usize, 0), globals.global_bindings.items.len);
+    try expectEqual(@as(usize, 0), state().global_bindings.items.len);
 }
 
 test "keybind definition with a description" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     const bs = try test_bindings(
         \\  "normal": { "syntax": "flow", "on_match_failure": "ignore", "press": [
         \\    [["ctrl+alt+n", "Open new flow window"], ["shell_execute_log", "flow-gui", "{{project}}"]],
@@ -2039,6 +2095,8 @@ fn find_binding(bs: *const BindingSet, key_string: []const u8) !Binding {
 }
 
 test "keybind custom namespace inheritance chain" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     reset_namespaces_for_test();
     // synthetic base: project binds ctrl+x -> projX; normal inherits project and
     // overrides ctrl+x -> normX. no_defaults keeps it from pulling in builtin flow.
@@ -2083,6 +2141,8 @@ test "keybind custom namespace inheritance chain" {
 }
 
 test "keybind omitted mode inherits keybinds and settings" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     reset_namespaces_for_test();
     _ = try load_test_namespace("tbase2",
         \\{
@@ -2109,6 +2169,8 @@ test "keybind omitted mode inherits keybinds and settings" {
 }
 
 test "keybind <<builtin>> resolution and remove-to-inherit" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     reset_namespaces_for_test();
     // a custom "flow" that shadows the builtin and inherits it; only declares "normal"
     const custom = try load_test_namespace("flow",
@@ -2126,6 +2188,8 @@ test "keybind <<builtin>> resolution and remove-to-inherit" {
 }
 
 test "unbind drops an inherited binding and leaves the sequence free as a prefix" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     reset_namespaces_for_test();
     const namespace = try load_test_namespace("tunbind",
         \\{
@@ -2148,6 +2212,8 @@ test "unbind drops an inherited binding and leaves the sequence free as a prefix
 }
 
 test "unbind blocks a binding inherited from the builtin fallback" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     reset_namespaces_for_test();
     const custom = try load_test_namespace("flow",
         \\{
@@ -2162,6 +2228,8 @@ test "unbind blocks a binding inherited from the builtin fallback" {
 }
 
 test "unbind frees a builtin terminal key for the terminal application" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     reset_namespaces_for_test();
     const builtin_ns = try get_or_load_builtin_namespace("flow");
     try std.testing.expectEqualStrings("toggle_fullscreen", (try test_command_for(builtin_ns.get_mode("terminal").?, "f11")).?);
@@ -2257,22 +2325,30 @@ fn test_source_info(comptime settings: []const u8) !void {
 }
 
 test "source_info and mode bindings with an implicit fallback namespace" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     try test_source_info("");
 }
 
 test "source_info and mode bindings with inherited settings" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     try test_source_info(
         \\  "settings": { "inherit": "flow" },
     );
 }
 
 test "source_info mode_name" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     try std.testing.expectEqualStrings("mini/find", (SourceInfo{ .mode = "flow/mini/find" }).mode_name());
     try std.testing.expectEqualStrings("normal", (SourceInfo{ .mode = "flow/normal" }).mode_name());
     try std.testing.expectEqualStrings("", (SourceInfo{}).mode_name());
 }
 
 test "hints texts use the first binding of the command" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     reset_namespaces_for_test();
     const namespace = try load_test_namespace("thints",
         \\{ "settings": { "no_defaults": true },
@@ -2306,6 +2382,8 @@ test "hints texts use the first binding of the command" {
 }
 
 test "source_info file and line" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     reset_namespaces_for_test();
     const namespace = try load_test_namespace("tlines",
         \\{
@@ -2347,10 +2425,12 @@ test "source_info file and line" {
 }
 
 test "binding filters" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     reset_namespaces_for_test();
-    const saved = filter_options;
-    defer filter_options = saved;
-    filter_options = .{ .os = .linux, .ui = .gui };
+    const saved = state().filter_options;
+    defer state().filter_options = saved;
+    state().filter_options = .{ .os = .linux, .ui = .gui };
     const namespace = try load_test_namespace("tfilter",
         \\{
         \\  "settings": { "no_defaults": true },
@@ -2402,8 +2482,10 @@ test "binding filters" {
 }
 
 test "builtin macOS bindings load only for os macos" {
-    const saved = filter_options;
-    defer filter_options = saved;
+    const test_session = try TestSession.begin();
+    defer test_session.end();
+    const saved = state().filter_options;
+    defer state().filter_options = saved;
     const keys = [_]struct { []const u8, []const u8, []const u8 }{
         .{ "project", "super+v", "system_paste" },
         .{ "normal", "super+c", "copy" },
@@ -2429,7 +2511,7 @@ test "builtin macOS bindings load only for os macos" {
     };
     for ([_]std.Target.Os.Tag{ .macos, .linux }) |os| {
         reset_namespaces_for_test();
-        filter_options = .{ .os = os, .ui = .gui };
+        state().filter_options = .{ .os = os, .ui = .gui };
         const namespace = try get_or_load_builtin_namespace("flow");
         for (keys) |e| {
             const mode_bindings = namespace.get_mode(e[0]) orelse return error.TestModeNotFound;
@@ -2443,10 +2525,12 @@ test "builtin macOS bindings load only for os macos" {
 }
 
 test "macOS cmd bindings match the key events of the macOS GUI" {
-    const saved = filter_options;
-    defer filter_options = saved;
+    const test_session = try TestSession.begin();
+    defer test_session.end();
+    const saved = state().filter_options;
+    defer state().filter_options = saved;
     reset_namespaces_for_test();
-    filter_options = .{ .os = .macos, .ui = .gui };
+    state().filter_options = .{ .os = .macos, .ui = .gui };
     const namespace = try get_or_load_builtin_namespace("flow");
     const super = input.mod.super;
     const super_shift = input.mod.super | input.mod.shift;
@@ -2475,10 +2559,12 @@ test "macOS cmd bindings match the key events of the macOS GUI" {
 }
 
 test "binding filters follow the filter options" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     reset_namespaces_for_test();
-    const saved = filter_options;
-    defer filter_options = saved;
-    filter_options = .{ .os = .macos, .ui = .tui };
+    const saved = state().filter_options;
+    defer state().filter_options = saved;
+    state().filter_options = .{ .os = .macos, .ui = .tui };
     const namespace = try load_test_namespace("tfilter_macos",
         \\{
         \\  "settings": { "no_defaults": true },
@@ -2496,6 +2582,8 @@ test "binding filters follow the filter options" {
 }
 
 test "mouse command fields load per mode" {
+    const test_session = try TestSession.begin();
+    defer test_session.end();
     const bs = try test_bindings(
         \\ "normal": { "mouse_click": "click_cmd", "mouse_drag": "drag_cmd", "press": [] }
     );
@@ -2504,3 +2592,18 @@ test "mouse command fields load per mode" {
     try std.testing.expect(bs.mouse.double_click == null);
     try std.testing.expect(bs.mouse.triple_click == null);
 }
+
+const TestSession = struct {
+    session: *SessionContext,
+    previous: ?*SessionContext,
+
+    fn begin() !TestSession {
+        const session = try SessionContext.create(std.testing.allocator);
+        return .{ .session = session, .previous = SessionContext.enter(session) };
+    }
+
+    fn end(self: TestSession) void {
+        self.session.destroy();
+        _ = SessionContext.enter(self.previous);
+    }
+};

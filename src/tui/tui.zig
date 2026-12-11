@@ -4593,13 +4593,11 @@ pub fn set_last_palette(type_: PaletteType, ctx: command.Context) void {
 }
 
 pub fn enable_match_events() void {
-    keybind.enable_match_events = true;
-    keybind.enable_insert_events = true;
+    keybind.set_match_events(true);
 }
 
 pub fn disable_match_events() void {
-    keybind.enable_match_events = false;
-    keybind.enable_insert_events = false;
+    keybind.set_match_events(false);
 }
 
 pub fn scroll_animation_timing() @import("ScrollAnimation.zig").Timing {
