@@ -412,9 +412,14 @@ pub fn build_exe(
         },
     });
 
+    const SessionContext_mod = b.createModule(.{
+        .root_source_file = b.path("src/SessionContext.zig"),
+    });
+
     const command_mod = b.createModule(.{
         .root_source_file = b.path("src/command.zig"),
         .imports = &.{
+            .{ .name = "SessionContext", .module = SessionContext_mod },
             .{ .name = "thespian", .module = thespian_mod },
             .{ .name = "log", .module = log_mod },
             .{ .name = "cbor", .module = cbor_mod },
@@ -1180,6 +1185,20 @@ pub fn build_exe(
         break :blk b.addRunArtifact(tests);
     };
 
+    const SessionContext_test_run_cmd = blk: {
+        const tests = b.addTest(.{
+            .name = "test-SessionContext",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/SessionContext.zig"),
+                .target = target,
+                .optimize = optimize,
+            }),
+            .filters = test_filters,
+        });
+        if (install_tests) b.installArtifact(tests);
+        break :blk b.addRunArtifact(tests);
+    };
+
     const cbor_sso_test_run_cmd = blk: {
         const tests = b.addTest(.{
             .name = "test-cbor_sso",
@@ -1708,6 +1727,7 @@ pub fn build_exe(
     const tui_mod = b.createModule(.{
         .root_source_file = b.path("src/tui/tui.zig"),
         .imports = &.{
+            .{ .name = "SessionContext", .module = SessionContext_mod },
             .{ .name = "file_watcher", .module = file_watcher_mod },
             .{ .name = "FileStore", .module = FileStore_mod },
             .{ .name = "EditSet", .module = EditSet_mod },
@@ -1956,6 +1976,7 @@ pub fn build_exe(
     test_step.dependOn(&editorconfig_test_run_cmd.step);
     test_step.dependOn(&edit_set_test_run_cmd.step);
     test_step.dependOn(&headless_renderer_test_run_cmd.step);
+    test_step.dependOn(&SessionContext_test_run_cmd.step);
     test_step.dependOn(&cbor_sso_test_run_cmd.step);
     test_step.dependOn(&gitignore_test_run_cmd.step);
     if (dbus_test_run_cmd) |cmd| test_step.dependOn(&cmd.step);

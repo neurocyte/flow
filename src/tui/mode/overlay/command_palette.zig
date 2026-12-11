@@ -23,7 +23,7 @@ pub fn load_entries(palette: *Type) !usize {
     const hints = if (tui.input_mode()) |m| m.keybind_hints else @panic("no keybind hints");
     var longest_description: usize = 0;
     var longest_total: usize = 0;
-    for (command.commands.items) |cmd_| if (cmd_) |p| {
+    for (command.registered()) |cmd_| if (cmd_) |p| {
         if (p.meta.description.len > 0) {
             const hint = hints.get(p.name) orelse "";
             longest_description = @max(longest_description, p.meta.description.len);

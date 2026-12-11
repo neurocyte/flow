@@ -3,6 +3,7 @@ const tp = @import("thespian");
 const log = @import("log");
 const cbor = @import("cbor");
 const root = @import("soft_root").root;
+const SessionContext = @import("SessionContext");
 
 pub var log_execute: bool = false;
 pub var context_check: ?*const fn () void = null;
@@ -92,7 +93,7 @@ threadlocal var context_buffer: std.Io.Writer.Allocating = .init(context_buffer_
 pub const fmt = Context.fmt;
 pub const fmtbuf = Context.fmtbuf;
 
-const Vtable = struct {
+pub const Vtable = struct {
     id: ID = ID_unknown,
     name: []const u8,
     run: *const fn (self: *Vtable, ctx: Context) tp.result,
@@ -146,7 +147,8 @@ pub fn Closure(comptime T: type) type {
         }
 
         pub fn unregister(self: *Self) void {
-            if (self.vtbl.id < commands.items.len and commands.items[self.vtbl.id] == &self.vtbl)
+            const cmds = registered();
+            if (self.vtbl.id < cmds.len and cmds[self.vtbl.id] == &self.vtbl)
                 removeCommand(self.vtbl.id);
         }
 
@@ -161,33 +163,56 @@ pub fn Closure(comptime T: type) type {
     };
 }
 
-const CommandTable = std.ArrayList(?*Vtable);
-pub var commands: CommandTable = .empty;
+const CommandTable = struct {
+    commands: std.ArrayList(?*Vtable) = .empty,
+
+    pub fn deinit(self: *CommandTable, allocator: std.mem.Allocator) void {
+        self.commands.deinit(allocator);
+    }
+};
+
+fn command_table() *std.ArrayList(?*Vtable) {
+    return &SessionContext.current().state(CommandTable).commands;
+}
+
+pub fn registered() []const ?*Vtable {
+    return command_table().items;
+}
+
 var command_names: std.StringHashMap(ID) = std.StringHashMap(ID).init(command_table_allocator);
+var command_name_list: std.ArrayList([]const u8) = .empty;
 const command_table_allocator = std.heap.c_allocator;
 
 fn assignCommandId(name: []const u8) ID {
-    commands.append(command_table_allocator, null) catch |e| std.debug.panic("assignCommandId: {t}", .{e});
-    const id = commands.items.len - 1;
-    command_names.put(name, id) catch |e| std.debug.panic("assignCommandId: {t}", .{e});
+    const owned_name = command_table_allocator.dupe(u8, name) catch |e| std.debug.panic("assignCommandId: {t}", .{e});
+    const id = command_name_list.items.len;
+    command_name_list.append(command_table_allocator, owned_name) catch |e| std.debug.panic("assignCommandId: {t}", .{e});
+    command_names.put(owned_name, id) catch |e| std.debug.panic("assignCommandId: {t}", .{e});
     return id;
 }
 
 fn addCommand(cmd: *Vtable) void {
-    commands.append(command_table_allocator, cmd) catch |e| std.debug.panic("addCommand: {t}", .{e});
-    const id = commands.items.len - 1;
+    const id = assignCommandId(cmd.name);
     cmd.id = id;
-    command_names.put(cmd.name, id) catch |e| std.debug.panic("assignCommandId: {t}", .{e});
+    setCommand(id, cmd);
 }
 
 fn reAddCommand(id: ID, cmd: *Vtable) !void {
-    if (commands.items[id] != null) return error.DuplicateCommand;
+    const cmds = registered();
+    if (id < cmds.len and cmds[id] != null) return error.DuplicateCommand;
     cmd.id = id;
-    commands.items[id] = cmd;
+    setCommand(id, cmd);
+}
+
+fn setCommand(id: ID, cmd: *Vtable) void {
+    const cmds = command_table();
+    if (id >= cmds.items.len)
+        cmds.appendNTimes(SessionContext.current().allocator, null, id + 1 - cmds.items.len) catch |e| std.debug.panic("addCommand: {t}", .{e});
+    cmds.items[id] = cmd;
 }
 
 pub fn removeCommand(id: ID) void {
-    commands.items[id] = null;
+    command_table().items[id] = null;
 }
 
 pub fn execute(id: ID, name: []const u8, ctx: Context) tp.result {
@@ -215,9 +240,10 @@ pub fn execute(id: ID, name: []const u8, ctx: Context) tp.result {
         }
     }
     if (context_check) |check| check();
-    if (id >= commands.items.len)
+    const cmds = registered();
+    if (id >= cmds.len)
         return notFoundError(id, name);
-    const cmd = commands.items[id];
+    const cmd = cmds[id];
     if (cmd) |p| {
         if (log_execute) {
             var buf: [tp.max_message_size]u8 = undefined;
@@ -231,7 +257,8 @@ pub fn execute(id: ID, name: []const u8, ctx: Context) tp.result {
 
 pub fn get_id(name: []const u8) ?ID {
     const id = find_name_id(name) orelse return null;
-    return if (commands.items[id]) |_| id else null;
+    const cmds = registered();
+    return if (id < cmds.len and cmds[id] != null) id else null;
 }
 
 fn find_name_id(name: []const u8) ?ID {
@@ -244,17 +271,13 @@ pub fn get_name_id(name: []const u8) ID {
 
 pub fn get_name(id: ID) ?[]const u8 {
     if (tp.env.get().enabled(tp.channel.debug)) {
-        if (id >= commands.items.len)
+        const cmds = registered();
+        if (id >= command_name_list.items.len)
             tp.trace(tp.channel.debug, .{ "command", "get_name", "too large", id })
-        else if (commands.items[id] == null)
+        else if (id >= cmds.len or cmds[id] == null)
             tp.trace(tp.channel.debug, .{ "command", "get_name", "null", id });
     }
-    if (id >= commands.items.len) return null;
-    if (commands.items[id]) |cmd| return cmd.name;
-    var iter = command_names.iterator();
-    while (iter.next()) |kv| if (kv.value_ptr.* == id)
-        return kv.key_ptr.*;
-    return null;
+    return if (id < command_name_list.items.len) command_name_list.items[id] else null;
 }
 
 pub fn get_id_cache(name: []const u8, cached_id: *?ID) ID {
@@ -263,19 +286,21 @@ pub fn get_id_cache(name: []const u8, cached_id: *?ID) ID {
     return id;
 }
 
+fn get_registered(id: ID) ?*Vtable {
+    const cmds = registered();
+    return if (id < cmds.len) cmds[id] else null;
+}
+
 pub fn get_description(id: ID) ?[]const u8 {
-    if (id >= commands.items.len) return null;
-    return (commands.items[id] orelse return null).meta.description;
+    return (get_registered(id) orelse return null).meta.description;
 }
 
 pub fn get_arguments(id: ID) ?[]const ArgumentType {
-    if (id >= commands.items.len) return null;
-    return (commands.items[id] orelse return null).meta.arguments;
+    return (get_registered(id) orelse return null).meta.arguments;
 }
 
 pub fn get_icon(id: ID) ?[]const u8 {
-    if (id >= commands.items.len) return null;
-    return (commands.items[id] orelse return null).meta.icon;
+    return (get_registered(id) orelse return null).meta.icon;
 }
 
 const suppressed_errors = std.StaticStringMap(void).initComptime(.{

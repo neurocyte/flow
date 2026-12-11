@@ -22,6 +22,7 @@ const FileProbe = @import("FileProbe.zig");
 const input = @import("input");
 const MouseEvent = @import("MouseEvent");
 const command = @import("command");
+const SessionContext = @import("SessionContext");
 const EventHandler = @import("EventHandler");
 const keybind = @import("keybind");
 const syntax = @import("syntax");
@@ -127,6 +128,7 @@ enable_mouse_idle_timer: bool = false,
 query_cache_: *syntax.QueryCache,
 frames_rendered_: usize = 0,
 clipboard_: Clipboard,
+session: *SessionContext,
 paste_requests: std.ArrayList(PasteRequest) = .empty,
 log_followers: std.ArrayList(command.Reply) = .empty,
 trace_followers: std.ArrayList(TraceFollower) = .empty,
@@ -271,6 +273,10 @@ const InitError = error{
     DbusClient.Error;
 
 fn init(allocator: Allocator) InitError!*Self {
+    const session = try SessionContext.create(allocator);
+    const previous_session = SessionContext.enter(session);
+    defer _ = SessionContext.enter(previous_session);
+
     if (!tp.env.get().is("log-stdout"))
         log.stdout(.disable);
 
@@ -335,9 +341,9 @@ fn init(allocator: Allocator) InitError!*Self {
                 break :blk null;
             },
         .clipboard_ = .init(allocator),
+        .session = session,
     };
-    instance_ = self;
-    defer instance_ = null;
+    session.state(Instance).self = self;
 
     logview.init(allocator);
     log.subscribe() catch |e| self.logger.err("log subscribe", e);
@@ -566,6 +572,7 @@ fn deinit(self: *Self) void {
             self.vcs_terminal_request = null;
         }
     }
+    self.session.destroy();
 }
 
 fn listen_input_log(_: *Self, _: tp.pid_ref, m: tp.message) tp.result {
@@ -646,8 +653,8 @@ fn start_auto_run_timer(self: *Self) void {
 fn receive(self: *Self, from: tp.pid_ref, m: tp.message) tp.result {
     const frame = tracy.initZone(@src(), .{ .name = "tui" });
     defer frame.deinit();
-    instance_ = self;
-    defer instance_ = null;
+    const previous_session = SessionContext.enter(self.session);
+    defer _ = SessionContext.enter(previous_session);
     errdefer {
         var err: tp.ScopedError = .{};
         tp.store_error(&err);
@@ -2902,7 +2909,7 @@ const cmds = struct {
     pub fn get_commands(self: *Self, ctx: Ctx) Result {
         const reply = ctx.reply orelse return;
         const hints = if (self.input_mode_) |*mode| mode.keybind_hints else null;
-        for (command.commands.items) |cmd_| if (cmd_) |cmd| {
+        for (command.registered()) |cmd_| if (cmd_) |cmd| {
             const hint = if (hints) |h| h.get(cmd.name) orelse "" else "";
             try reply.send(.{ "command", cmd.name, cmd.meta.description, cmd.meta.arguments, hint }).check();
         };
@@ -3548,11 +3555,11 @@ pub const MiniMode = struct {
 pub const Mode = keybind.Mode;
 pub const KeybindHints = keybind.KeybindHints;
 
-threadlocal var instance_: ?*Self = null;
+const Instance = struct { self: ?*Self = null };
 
 fn current() *Self {
     if (builtin.mode == .debug) context_check();
-    return instance_ orelse @panic("tui call out of context");
+    return SessionContext.current().state(Instance).self orelse @panic("tui call out of context");
 }
 
 pub fn rdr() *renderer {
@@ -3852,7 +3859,7 @@ fn context_check() void {
         if (tui_proc_id != self_proc_id)
             std.debug.panic("tui call out of context (piid wrong: tui {f} != {f})", .{ tui_proc_id, self_proc_id });
     }
-    if (instance_ == null) @panic("tui call out of context");
+    if (!SessionContext.is_current()) @panic("tui call out of context");
 }
 
 pub fn get_mode() []const u8 {
