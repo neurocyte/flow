@@ -1340,8 +1340,8 @@ pub fn request_paste(source_type: PasteEvent.SourceType, requester: PasteRequest
     };
     self.next_paste_request_id += 1;
 
-    if (builtin.os.tag == .windows and request.source_type == .clipboard) {
-        const text = @import("renderer").request_windows_clipboard(self.allocator) catch |e| {
+    if (builtin.os.tag == .windows and @hasDecl(renderer, "request_windows_clipboard") and request.source_type == .clipboard) {
+        const text = renderer.request_windows_clipboard(self.allocator) catch |e| {
             end_paste(request);
             return self.logger.err("clipboard", e);
         };
@@ -4552,8 +4552,8 @@ fn clipboard_send_to_system_internal(self: *Self, text: []const u8) void {
         else
             self.logger.print("copy:{f}", .{std.ascii.hexEscape(text, .lower)});
     }
-    if (builtin.os.tag == .windows) {
-        @import("renderer").copy_to_windows_clipboard(text) catch |e|
+    if (builtin.os.tag == .windows and @hasDecl(renderer, "copy_to_windows_clipboard")) {
+        renderer.copy_to_windows_clipboard(text) catch |e|
             self.logger.print_err("clipboard", "failed to set clipboard: {any}", .{e});
     } else {
         self.rdr_.copy_to_system_clipboard(text);

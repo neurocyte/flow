@@ -9,7 +9,7 @@ var crlf2lf_tool: ?*std.Build.Step.Compile = null;
 var gen_version_info_tool: ?*std.Build.Step.Compile = null;
 var lint_fmt_step: ?*std.Build.Step = null;
 
-pub const Renderer = enum { terminal, gui };
+pub const Renderer = enum { terminal, gui, headless };
 
 pub fn build(b: *std.Build) void {
     const flow_options: FlowOptions = .{
@@ -19,7 +19,7 @@ pub fn build(b: *std.Build) void {
         .strip = b.option(bool, "strip", "Disable debug information (default: no)") orelse false,
         .use_llvm = b.option(bool, "use-llvm", "Enable llvm backend (default: none)"),
         .pie = b.option(bool, "pie", "Produce an executable with position independent code (default: none)"),
-        .renderer = b.option(Renderer, "renderer", "Renderer backend: terminal (default), gui") orelse .terminal,
+        .renderer = b.option(Renderer, "renderer", "Renderer backend: terminal (default), gui, headless") orelse .terminal,
         .test_filters = b.option([]const []const u8, "test-filter", "Skip tests that do not match any filter") orelse &[0][]const u8{},
         .embed_emoji = b.option(bool, "embed-emoji", "Embed Noto Color Emoji as a built-in color glyph fallback (default: true)") orelse true,
         .install_tests = b.option(bool, "install-tests", "Install unit test executables (default: no)") orelse false,
@@ -227,7 +227,7 @@ pub fn build_exe(
     const options = b.addOptions();
     options.addOption(bool, "enable_tracy", tracy_enabled);
     options.addOption(bool, "use_tree_sitter", use_tree_sitter);
-    options.addOption(bool, "gui", renderer != .terminal);
+    options.addOption(bool, "gui", renderer == .gui);
 
     const options_mod = options.createModule();
 
@@ -654,9 +654,26 @@ pub fn build_exe(
         },
     });
 
+    const headless_renderer_imports: []const std.Build.Module.Import = &.{
+        .{ .name = "vaxis", .module = vaxis_mod },
+        .{ .name = "MouseEvent", .module = MouseEvent_mod },
+        .{ .name = "theme", .module = themes_dep.module("theme") },
+        .{ .name = "cbor", .module = cbor_mod },
+        .{ .name = "thespian", .module = thespian_mod },
+        .{ .name = "color", .module = color_mod },
+        .{ .name = "soft_root", .module = soft_root_mod },
+        .{ .name = "tuirenderer", .module = tui_renderer_mod },
+    };
+
+    const headless_renderer_mod = b.createModule(.{
+        .root_source_file = b.path("src/renderer/headless/renderer.zig"),
+        .imports = headless_renderer_imports,
+    });
+
     const renderer_mod = blk: {
         switch (renderer) {
             .terminal => break :blk tui_renderer_mod,
+            .headless => break :blk headless_renderer_mod,
             .gui => {
                 const wio_dep_lazy = b.lazyDependency("wio", .{
                     .target = target,
@@ -1128,6 +1145,21 @@ pub fn build_exe(
         tests.root_module.addImport("Buffer", Buffer_mod);
         tests.root_module.addImport("config", config_mod);
         tests.root_module.addImport("soft_root", soft_root_mod);
+        if (install_tests) b.installArtifact(tests);
+        break :blk b.addRunArtifact(tests);
+    };
+
+    const headless_renderer_test_run_cmd = blk: {
+        const tests = b.addTest(.{
+            .name = "test-headless_renderer",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/renderer/headless/renderer.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = headless_renderer_imports,
+            }),
+            .filters = test_filters,
+        });
         if (install_tests) b.installArtifact(tests);
         break :blk b.addRunArtifact(tests);
     };
@@ -1739,6 +1771,7 @@ pub fn build_exe(
     const exe_name = switch (renderer) {
         .terminal => "flow",
         .gui => "flow-gui",
+        .headless => "flow-headless",
     };
 
     const exe = b.addExecutable(.{
@@ -1749,8 +1782,8 @@ pub fn build_exe(
             .optimize = optimize,
             .strip = strip,
         }),
-        // .gui uses wio's manifest; .terminal uses ours.
-        .win32_manifest = if (renderer == .terminal)
+        // .gui uses wio's manifest; .terminal and .headless use ours.
+        .win32_manifest = if (renderer != .gui)
             b.path("src/win32/flow.manifest")
         else
             null,
@@ -1795,7 +1828,7 @@ pub fn build_exe(
         exe.root_module.addWin32ResourceFile(.{
             .file = b.path("src/win32/flow.rc"),
         });
-        if (renderer != .terminal) {
+        if (renderer == .gui) {
             exe.subsystem = .windows;
         }
     }
@@ -1922,6 +1955,7 @@ pub fn build_exe(
     test_step.dependOn(&match_test_run_cmd.step);
     test_step.dependOn(&editorconfig_test_run_cmd.step);
     test_step.dependOn(&edit_set_test_run_cmd.step);
+    test_step.dependOn(&headless_renderer_test_run_cmd.step);
     test_step.dependOn(&cbor_sso_test_run_cmd.step);
     test_step.dependOn(&gitignore_test_run_cmd.step);
     if (dbus_test_run_cmd) |cmd| test_step.dependOn(&cmd.step);
