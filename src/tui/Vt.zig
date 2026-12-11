@@ -2,6 +2,7 @@ const std = @import("std");
 const tp = @import("thespian");
 const cbor = @import("cbor");
 const command = @import("command");
+const SessionContext = @import("SessionContext");
 const color = @import("color");
 const shell = @import("shell");
 const argv = @import("argv");
@@ -779,12 +780,22 @@ pub fn free_profiles(allocator: std.mem.Allocator, profiles: []Terminal.Profile)
     Terminal.Profile.free(allocator, profiles);
 }
 
-var profile_keybindings: std.ArrayList(keybind.GlobalId) = .empty;
+const ProfileKeybindings = struct {
+    ids: std.ArrayList(keybind.GlobalId) = .empty,
+
+    pub fn deinit(self: *ProfileKeybindings, allocator: std.mem.Allocator) void {
+        self.ids.deinit(allocator);
+    }
+};
+
+fn profile_keybindings() *std.ArrayList(keybind.GlobalId) {
+    return &SessionContext.current().state(ProfileKeybindings).ids;
+}
 
 pub fn register_profile_keybindings() void {
     const allocator = root.get_init().gpa;
-    for (profile_keybindings.items) |id| keybind.remove_global_binding(id);
-    profile_keybindings.clearRetainingCapacity();
+    for (profile_keybindings().items) |id| keybind.remove_global_binding(id);
+    profile_keybindings().clearRetainingCapacity();
 
     const profiles = available_profiles(allocator) catch return;
     defer free_profiles(allocator, profiles);
@@ -798,13 +809,8 @@ pub fn register_profile_keybindings() void {
             std.log.warn("terminal: profile '{s}' keybind '{s}': {t}", .{ profile.name, profile.keybind, e });
             continue;
         };
-        profile_keybindings.append(allocator, id) catch {};
+        profile_keybindings().append(SessionContext.current().allocator, id) catch {};
     }
-}
-
-pub fn deinit_profile_keybindings() void {
-    profile_keybindings.deinit(root.get_init().gpa);
-    profile_keybindings = .empty;
 }
 
 pub fn profile_config_changed(path: []const u8) void {

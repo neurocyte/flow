@@ -556,8 +556,6 @@ fn deinit(self: *Self) void {
     self.expired_paste_requests.deinit(self.allocator);
     if (builtin.mode == .debug) {
         Widget.deinit_themes(self.allocator);
-        logview.deinit_persistent_buffer();
-        @import("Vt.zig").deinit_profile_keybindings();
         if (self.input_mode_outer_) |*m| {
             m.deinit_command = null;
             m.deinit();

@@ -7,6 +7,7 @@ const fetch = @import("fetch");
 const ConPTY = @import("Terminal").ConPTY;
 
 const tui = @import("tui.zig");
+const SessionContext = @import("SessionContext");
 
 const log = std.log.scoped(.conpty);
 const is_windows = builtin.os.tag == .windows;
@@ -16,15 +17,17 @@ const dialog_message =
     \\terminal apps (1.7 MB)?
 ;
 
-var running = false;
-var not_now = false;
+const State = struct {
+    running: bool = false,
+    not_now: bool = false,
+};
 
 pub fn allow_new_terminal() bool {
     if (!is_windows) return true;
-    if (ConPTY.is_loaded() or not_now or !tui.config().conpty_download_ask) return true;
+    if (ConPTY.is_loaded() or SessionContext.get(State).not_now or !tui.config().conpty_download_ask) return true;
     if (ConPTY.bundled_available(root.get_init().gpa, root.get_io())) return true;
-    if (running) {
-        tui.message("the ConPTY download is still running", .{});
+    if (SessionContext.get(State).running) {
+        tui.message("the ConPTY download is still SessionContext.get(State).running", .{});
         return false;
     }
     ask() catch |e| {
@@ -67,12 +70,12 @@ pub fn run(action: Action) !void {
 }
 
 fn start() !void {
-    if (running) return;
+    if (SessionContext.get(State).running) return;
     const parent = tp.self_pid().clone();
     errdefer parent.deinit();
     const pid = try tp.spawn_link(root.get_init().gpa, parent, Download.start, "conpty_download");
     pid.deinit();
-    running = true;
+    SessionContext.get(State).running = true;
     tui.message("downloading the ConPTY...", .{});
 }
 
@@ -83,12 +86,12 @@ fn decline() !void {
 }
 
 fn postpone() void {
-    not_now = true;
+    SessionContext.get(State).not_now = true;
     tui.message("open the terminal again to use the built-in ConPTY", .{});
 }
 
 pub fn receive(m: tp.message) !void {
-    running = false;
+    SessionContext.get(State).running = false;
     var err: []const u8 = undefined;
     if (try m.match(.{ "conpty_download", "done" }))
         return tui.message("the ConPTY is ready, open the terminal again", .{});

@@ -645,6 +645,7 @@ pub fn build_exe(
     const tui_renderer_mod = b.createModule(.{
         .root_source_file = b.path("src/renderer/vaxis/renderer.zig"),
         .imports = &.{
+            .{ .name = "SessionContext", .module = SessionContext_mod },
             .{ .name = "vaxis", .module = vaxis_mod },
             .{ .name = "input", .module = input_mod },
             .{ .name = "MouseEvent", .module = MouseEvent_mod },

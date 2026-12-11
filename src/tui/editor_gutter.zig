@@ -19,6 +19,7 @@ const EventHandler = @import("EventHandler");
 const Widget = @import("Widget.zig");
 const MessageFilter = @import("MessageFilter.zig");
 const tui = @import("tui.zig");
+const SessionContext = @import("SessionContext");
 const Menu = @import("Menu.zig");
 const ed = @import("editor.zig");
 const ScrollLayer = @import("ScrollLayer.zig");
@@ -26,7 +27,7 @@ const DigitStyle = @import("config").DigitStyle;
 const LineNumberMode = @import("config").LineNumberMode;
 const InlineVcsDiff = @import("config").InlineVcsDiff;
 
-var width_global: usize = 0;
+const State = struct { width: usize = 0 };
 
 allocator: Allocator,
 plane: Plane,
@@ -160,8 +161,8 @@ fn update_width(self: *Self) void {
         switch (tui.config().gutter_width_mode) {
             .local => local,
             .global => blk: {
-                const width = @max(width_global, local);
-                width_global = @min(width, maximum);
+                const width = @max(SessionContext.get(State).width, local);
+                SessionContext.get(State).width = @min(width, maximum);
                 break :blk width;
             },
         };

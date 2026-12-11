@@ -5,14 +5,17 @@ const Plane = @import("renderer").Plane;
 const KeyhintsDetails = @import("config").KeyhintsDetails;
 
 const tui = @import("tui.zig");
+const SessionContext = @import("SessionContext");
 const Widget = @import("Widget.zig");
 
 const widget_type: Widget.Type = .hint_window;
 const min_rows_above_panel = 5;
 
-var show_page: usize = 0;
-var home_box: ?Widget.Box = null;
-var dodging: bool = false;
+const State = struct {
+    show_page: usize = 0,
+    home_box: ?Widget.Box = null,
+    dodging: bool = false,
+};
 
 pub const Filter = enum { prefix, mode, all, global };
 
@@ -151,20 +154,20 @@ fn mode_title(buf: []u8, config_section: []const u8) []const u8 {
 }
 
 pub fn scroll() void {
-    show_page += 1;
+    SessionContext.get(State).show_page += 1;
 }
 
 pub fn reset_scroll() void {
-    show_page = 0;
+    SessionContext.get(State).show_page = 0;
 }
 
 pub fn hide() void {
-    home_box = null;
+    SessionContext.get(State).home_box = null;
 }
 
 pub fn mouse_moved() void {
-    const box = home_box orelse return;
-    if (dodging != is_mouse_over(box)) tui.need_render(@src());
+    const box = SessionContext.get(State).home_box orelse return;
+    if (SessionContext.get(State).dodging != is_mouse_over(box)) tui.need_render(@src());
 }
 
 fn is_mouse_over(box: Widget.Box) bool {
@@ -174,7 +177,7 @@ fn is_mouse_over(box: Widget.Box) bool {
 }
 
 fn render(title: []const u8, key_events: []const u8, rows: []const Row, theme: *const Widget.Theme) void {
-    home_box = null;
+    SessionContext.get(State).home_box = null;
     // return if something is already rendering to the top layer
     if (tui.have_top_layer()) return;
     if (rows.len == 0) return;
@@ -204,10 +207,10 @@ fn render(title: []const u8, key_events: []const u8, rows: []const Row, theme: *
     };
     const max_items = @min(rows.len, max_screen_height);
     const page_size = max_screen_height;
-    var top = show_page * page_size;
+    var top = SessionContext.get(State).show_page * page_size;
     if (top >= rows.len) {
         top = 0;
-        show_page = 0;
+        SessionContext.get(State).show_page = 0;
     }
     var box: Widget.Box = .{
         .h = max_items,
@@ -216,9 +219,9 @@ fn render(title: []const u8, key_events: []const u8, rows: []const Row, theme: *
         .y = bottom -| max_items -| padding_h,
     };
     var deco_box = box.from_client_box(widget_style.padding);
-    home_box = deco_box;
-    dodging = is_mouse_over(deco_box);
-    if (dodging) deco_box.x = scr.w -| (deco_box.x + deco_box.w);
+    SessionContext.get(State).home_box = deco_box;
+    SessionContext.get(State).dodging = is_mouse_over(deco_box);
+    if (SessionContext.get(State).dodging) deco_box.x = scr.w -| (deco_box.x + deco_box.w);
 
     var top_layer_ = tui.top_layer(deco_box, 0, 0, .overlay) orelse return;
     widget_style.render_decoration(deco_box, widget_type, &top_layer_, theme);

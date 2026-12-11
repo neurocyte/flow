@@ -1,6 +1,7 @@
 const std = @import("std");
 const vaxis = @import("vaxis");
 const TypedInt = @import("TypedInt");
+const SessionContext = @import("SessionContext");
 
 pub const Plane = @import("Plane.zig");
 const GraphemeCache = @import("GraphemeCache.zig");
@@ -16,14 +17,14 @@ pub fn next_id() Id {
     return @fromBackingInt(@intCast(next_id_counter));
 }
 
-var root_caps: ?*const vaxis.Vaxis.Capabilities = null;
+const RootCaps = struct { caps: ?*const vaxis.Vaxis.Capabilities = null };
 
 pub fn set_root_caps(caps: *const vaxis.Vaxis.Capabilities) void {
-    root_caps = caps;
+    SessionContext.get(RootCaps).caps = caps;
 }
 
 fn root_width_method() vaxis.gwidth.Method {
-    return if (root_caps) |caps| caps.widthMethod() else .wcwidth;
+    return if (SessionContext.get(RootCaps).caps) |caps| caps.widthMethod() else .wcwidth;
 }
 
 var cell_size_override_x: std.atomic.Value(u16) = .init(0);

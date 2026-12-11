@@ -16,6 +16,7 @@ const input = @import("input");
 const command = @import("command");
 
 const tui = @import("tui.zig");
+const SessionContext = @import("SessionContext");
 const Widget = @import("Widget.zig");
 const WidgetList = @import("WidgetList.zig");
 const Panel = @import("Panel.zig");
@@ -34,7 +35,7 @@ panel_input: PanelInput,
 scroller: Scroller = .{ .sticky_end = true, .pixel_offsets = true },
 scroll_layer: ScrollLayer = undefined,
 
-var scroll_layer_id: ?Layer.Id = null;
+const State = struct { scroll_layer_id: ?Layer.Id = null };
 
 const Self = @This();
 
@@ -70,7 +71,7 @@ pub fn create(allocator: Allocator, parent: Plane, _: command.Context) !Panel {
         .buffer = .empty,
         .panel_input = try PanelInput.init(allocator, "log"),
     };
-    self.scroll_layer = try ScrollLayer.init(allocator, &scroll_layer_id);
+    self.scroll_layer = try ScrollLayer.init(allocator, &SessionContext.get(State).scroll_layer_id);
     errdefer self.scroll_layer.deinit();
     try container.add(Widget.to(self));
     try self.scroller.attach_scrollbar(allocator, container, container.plane);

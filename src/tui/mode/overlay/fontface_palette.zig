@@ -5,6 +5,7 @@ const command = @import("command");
 
 const Widget = @import("../../Widget.zig");
 const tui = @import("../../tui.zig");
+const SessionContext = @import("SessionContext");
 
 pub const Type = @import("palette.zig").Create(@This());
 
@@ -24,25 +25,25 @@ pub const Match = struct {
     matches: []const usize,
 };
 
-var previous_fontface: ?[]const u8 = null;
+const State = struct { previous_fontface: ?[]const u8 = null };
 
 pub fn deinit(palette: *Type) void {
-    if (previous_fontface) |fontface|
+    if (SessionContext.get(State).previous_fontface) |fontface|
         palette.allocator.free(fontface);
-    previous_fontface = null;
+    SessionContext.get(State).previous_fontface = null;
     for (palette.entries.items) |entry|
         palette.allocator.free(entry.label);
 }
 
 pub fn load_entries(palette: *Type) !usize {
     var idx: usize = 0;
-    previous_fontface = try palette.allocator.dupe(u8, tui.fontface());
+    SessionContext.get(State).previous_fontface = try palette.allocator.dupe(u8, tui.fontface());
     const fontfaces = try tui.fontfaces(palette.allocator);
     defer palette.allocator.free(fontfaces);
     for (fontfaces) |fontface| {
         idx += 1;
         (try palette.entries.addOne(palette.allocator)).* = .{ .label = fontface };
-        if (previous_fontface) |previous_fontface_| if (std.mem.eql(u8, fontface, previous_fontface_)) {
+        if (SessionContext.get(State).previous_fontface) |previous_fontface_| if (std.mem.eql(u8, fontface, previous_fontface_)) {
             palette.initial_selected = idx;
         };
     }
@@ -76,6 +77,6 @@ pub fn updated(palette: *Type, button_: ?*Type.ButtonType) !void {
 }
 
 pub fn cancel(palette: *Type, _: command.Context) !void {
-    if (previous_fontface) |prev|
+    if (SessionContext.get(State).previous_fontface) |prev|
         tp.self_pid().send(.{ "cmd", "set_fontface", .{prev} }) catch |e| palette.logger.err("fontface_palette cancel", e);
 }

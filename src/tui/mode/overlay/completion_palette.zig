@@ -45,7 +45,7 @@ pub const ValueType = struct {
 };
 pub const defaultValue: ValueType = .{};
 
-var max_description: usize = 0;
+threadlocal var max_description: usize = 0;
 
 pub fn load_entries(palette: *Type) !usize {
     const editor = tui.get_active_editor() orelse return error.NotFound;

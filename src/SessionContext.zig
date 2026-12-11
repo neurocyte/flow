@@ -38,6 +38,10 @@ pub fn current() *SessionContext {
     return current_ orelse @panic("session context call out of context");
 }
 
+pub fn get(comptime T: type) *T {
+    return current().state(T);
+}
+
 pub fn is_current() bool {
     return current_ != null;
 }

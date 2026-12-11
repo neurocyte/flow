@@ -2593,6 +2593,28 @@ test "mouse command fields load per mode" {
     try std.testing.expect(bs.mouse.triple_click == null);
 }
 
+test "two sessions keep separate key sequences and integer arguments" {
+    const first = try TestSession.begin();
+    var bs = try test_bindings(
+        \\  "normal": { "syntax": "flow", "on_match_failure": "ignore", "press": [
+        \\    ["g g", "goto_top"]
+        \\  ]}
+    );
+    try std.testing.expectEqual(null, try feed(&bs, "g"));
+    set_integer_argument(3);
+    try std.testing.expectEqual(1, state().current_sequence.items.len);
+
+    const second = try TestSession.begin();
+    try std.testing.expectEqual(0, state().current_sequence.items.len);
+    try std.testing.expectEqual(null, current_integer_argument());
+    second.end();
+
+    try std.testing.expectEqual(1, state().current_sequence.items.len);
+    try std.testing.expectEqual(3, current_integer_argument());
+    try std.testing.expectEqualStrings("goto_top", (try feed(&bs, "g")).?);
+    first.end();
+}
+
 const TestSession = struct {
     session: *SessionContext,
     previous: ?*SessionContext,

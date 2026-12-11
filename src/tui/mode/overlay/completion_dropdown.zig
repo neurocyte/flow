@@ -50,7 +50,7 @@ pub const ValueType = struct {
 };
 pub const defaultValue: ValueType = .{};
 
-var max_description: usize = 0;
+threadlocal var max_description: usize = 0;
 
 pub fn init(self: *Type) error{ Stop, OutOfMemory }!void {
     self.value.editor = tui.get_active_editor() orelse return error.Stop;

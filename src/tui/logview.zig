@@ -19,6 +19,7 @@ const PanelInput = @import("PanelInput.zig");
 const Scroller = @import("Scroller.zig");
 const ScrollLayer = @import("ScrollLayer.zig");
 const tui = @import("tui.zig");
+const SessionContext = @import("SessionContext");
 const MessageFilter = @import("MessageFilter.zig");
 
 const escape = @import("std").ascii.hexEscape;
@@ -30,10 +31,15 @@ panel_input: PanelInput,
 scroller: Scroller = .{ .sticky_end = true, .pixel_offsets = true },
 scroll_layer: ScrollLayer = undefined,
 
-var scroll_layer_id: ?Layer.Id = null;
+const State = struct {
+    scroll_layer_id: ?Layer.Id = null,
+    persistent_buffer: ?Buffer = null,
+    last_count: u64 = 0,
 
-var persistent_buffer: ?Buffer = null;
-var last_count: u64 = 0;
+    pub fn deinit(_: *State, _: Allocator) void {
+        deinit_persistent_buffer();
+    }
+};
 
 const Self = @This();
 
@@ -65,7 +71,7 @@ pub fn create(allocator: Allocator, parent: Plane, _: command.Context) !Panel {
         .panel_input = try PanelInput.init(allocator, "log"),
     };
 
-    self.scroll_layer = try ScrollLayer.init(allocator, &scroll_layer_id);
+    self.scroll_layer = try ScrollLayer.init(allocator, &SessionContext.get(State).scroll_layer_id);
     errdefer self.scroll_layer.deinit();
     try container.add(Widget.to(self));
     try self.scroller.attach_scrollbar(allocator, container, container.plane);
@@ -106,7 +112,7 @@ pub fn panel_scroll(self: *Self, action: Panel.ScrollAction) void {
 }
 
 pub fn panel_copy(_: *Self) void {
-    const buffer = if (persistent_buffer) |*p| p else return;
+    const buffer = if (SessionContext.get(State).persistent_buffer) |*p| p else return;
     var text: @import("std").Io.Writer.Allocating = .init(buffer.allocator);
     defer text.deinit();
     for (buffer.items) |item| text.writer.print("{s}: {s}\n", .{ item.src, item.msg }) catch return;
@@ -114,14 +120,14 @@ pub fn panel_copy(_: *Self) void {
 }
 
 pub fn panel_clear(_: *Self) void {
-    const buffer = if (persistent_buffer) |*p| p else return;
+    const buffer = if (SessionContext.get(State).persistent_buffer) |*p| p else return;
     for (buffer.items) |item| {
         // free sentinel too
         buffer.allocator.free(item.src.ptr[0 .. item.src.len + 1]);
         buffer.allocator.free(item.msg.ptr[0 .. item.msg.len + 1]);
     }
     buffer.clearRetainingCapacity();
-    last_count = 0;
+    SessionContext.get(State).last_count = 0;
     tui.need_render(@src());
 }
 
@@ -132,7 +138,7 @@ pub fn handle_resize(self: *Self, pos: Widget.Box) void {
 }
 
 pub fn update(self: *Self) void {
-    const count = if (persistent_buffer) |*p| p.items.len else 0;
+    const count = if (SessionContext.get(State).persistent_buffer) |*p| p.items.len else 0;
     self.scroller.set_content(count);
     self.scroller.update();
 }
@@ -150,7 +156,7 @@ pub fn render(self: *Self, theme: *const Widget.Theme) bool {
     const more = self.scroller.render();
     const height = self.scroll_layer.plane.dim_y();
     var first = true;
-    const buffer = if (persistent_buffer) |*p| p else return more;
+    const buffer = if (SessionContext.get(State).persistent_buffer) |*p| p else return more;
     const count = buffer.items.len;
     const begin_at = @min(self.scroller.top(), count -| self.scroller.view_rows());
     const end_at = @min(count, begin_at + height);
@@ -161,8 +167,8 @@ pub fn render(self: *Self, theme: *const Widget.Theme) bool {
         _ = self.scroll_layer.plane.print("{f}: {f}", .{ escape(item.src, .lower), escape(item.msg, .lower) }) catch {};
         self.scroll_layer.plane.set_style(style_normal);
     }
-    if (last_count > 0 and end_at == count)
-        _ = self.scroll_layer.plane.print(" ({})", .{last_count}) catch {};
+    if (SessionContext.get(State).last_count > 0 and end_at == count)
+        _ = self.scroll_layer.plane.print(" ({})", .{SessionContext.get(State).last_count}) catch {};
     return more;
 }
 
@@ -201,12 +207,12 @@ fn append(buffer: *Buffer, src: []const u8, msg: []const u8, level: Level) !void
     const ts = root.get_now().toMicroseconds();
     const tdiff = if (buffer.getLastOrNull()) |last| ret: {
         if (eql(u8, src, last.src) and eql(u8, msg, last.msg)) {
-            last_count += 1;
+            SessionContext.get(State).last_count += 1;
             return;
         }
         break :ret ts - last.time;
     } else 0;
-    last_count = 0;
+    SessionContext.get(State).last_count = 0;
     (try buffer.addOne()).* = .{
         .time = ts,
         .tdiff = tdiff,
@@ -237,25 +243,25 @@ fn append_json(buffer: *Buffer, src: []const u8, m: tp.message) MessageFilter.Er
 }
 
 pub fn entries() []const Entry {
-    return if (persistent_buffer) |*p| p.items else &.{};
+    return if (SessionContext.get(State).persistent_buffer) |*p| p.items else &.{};
 }
 
 fn get_buffer() *Buffer {
-    return if (persistent_buffer) |*p| p else @panic("logview.get_buffer called before init");
+    return if (SessionContext.get(State).persistent_buffer) |*p| p else @panic("logview.get_buffer called before init");
 }
 
 pub fn init(allocator: Allocator) void {
-    if (persistent_buffer) |_| return;
-    persistent_buffer = Buffer.init(allocator);
+    if (SessionContext.get(State).persistent_buffer) |_| return;
+    SessionContext.get(State).persistent_buffer = Buffer.init(allocator);
 }
 
-pub fn deinit_persistent_buffer() void {
-    const buffer = if (persistent_buffer) |*p| p else return;
+fn deinit_persistent_buffer() void {
+    const buffer = if (SessionContext.get(State).persistent_buffer) |*p| p else return;
     for (buffer.items) |item| {
         // free sentinel too
         buffer.allocator.free(item.src.ptr[0 .. item.src.len + 1]);
         buffer.allocator.free(item.msg.ptr[0 .. item.msg.len + 1]);
     }
     buffer.deinit();
-    persistent_buffer = null;
+    SessionContext.get(State).persistent_buffer = null;
 }
