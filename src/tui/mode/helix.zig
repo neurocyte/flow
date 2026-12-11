@@ -7,21 +7,28 @@ const command = @import("command");
 const cmd = command.executeName;
 
 const tui = @import("../tui.zig");
+const SessionContext = @import("SessionContext");
 const Editor = @import("../editor.zig").Editor;
 const CurSel = @import("../editor.zig").CurSel;
 const Buffer = @import("Buffer");
 const Cursor = Buffer.Cursor;
 const Selection = Buffer.Selection;
 
-var commands: Commands = undefined;
+const State = struct {
+    commands: Commands = undefined,
+};
+
+fn state() *State {
+    return SessionContext.current().state(State);
+}
 
 pub fn init() !void {
     var v: void = {};
-    try commands.init(&v);
+    try state().commands.init(&v);
 }
 
 pub fn deinit() void {
-    commands.deinit();
+    state().commands.deinit();
 }
 
 fn enable_selection_normal(cursel: *CurSel) *Selection {

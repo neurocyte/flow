@@ -6,6 +6,7 @@ const command = @import("command");
 const cmd = command.executeName;
 
 const tui = @import("../tui.zig");
+const SessionContext = @import("SessionContext");
 
 const Buffer = @import("Buffer");
 const Cursor = Buffer.Cursor;
@@ -14,15 +15,36 @@ const CurSel = @import("../editor.zig").CurSel;
 const Editor = @import("../editor.zig").Editor;
 const bracket_search_radius = @import("../editor.zig").bracket_search_radius;
 
-var commands: Commands = undefined;
+const State = struct {
+    commands: Commands = undefined,
+    visual_areas: [16]VisualAreas = @splat(.{}),
+    mouse_drag_unit: enum { char, word, line } = .char,
+    mouse_word: VisualRange = .{ .anchor = .{}, .head = .{} },
+    mouse_line_row: usize = 0,
+    pending_replace: struct { mode: ReplaceMode, count: usize } = .{ .mode = .normal, .count = 1 },
+    operator_count: struct { before: usize = 1, after: usize = 0 } = .{},
+    last_char_target: ?CharTarget = null,
+    pending_char_motion: struct { motion: CharMotion, op: CharMotionOp, count: usize } = .{ .motion = .f, .op = .move, .count = 1 },
+    char_find: struct { target: CharTarget, count: usize, repeat: bool } = undefined,
+    join_rows: std.ArrayList(usize) = .empty,
+    insert_repeat: struct { count: usize = 1, start: Cursor = .{}, lines: bool = false } = .{},
+
+    pub fn deinit(self: *State, allocator: Allocator) void {
+        self.join_rows.deinit(allocator);
+    }
+};
+
+fn state() *State {
+    return SessionContext.current().state(State);
+}
 
 pub fn init() !void {
     var v: void = {};
-    try commands.init(&v);
+    try state().commands.init(&v);
 }
 
 pub fn deinit() void {
-    commands.deinit();
+    state().commands.deinit();
 }
 
 const Commands = command.Collection(cmds_);
@@ -180,7 +202,7 @@ const cmds_ = struct {
     pub const exit_insert_vim_meta: Meta = .{ .description = "Move the cursor for the end of insert mode (vim)" };
 
     pub fn insert_count_vim(_: *void, _: Ctx) Result {
-        insert_repeat = .{ .count = take_count() orelse 1 };
+        state().insert_repeat = .{ .count = take_count() orelse 1 };
     }
     pub const insert_count_vim_meta: Meta = .{ .description = "Take the count for the next insert (vim)" };
 
@@ -190,8 +212,8 @@ const cmds_ = struct {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const cursor = ed.get_primary().cursor;
-        insert_repeat.lines = std.mem.eql(u8, kind, "lines");
-        insert_repeat.start = if (insert_repeat.lines) .{ .row = cursor.row } else cursor;
+        state().insert_repeat.lines = std.mem.eql(u8, kind, "lines");
+        state().insert_repeat.start = if (state().insert_repeat.lines) .{ .row = cursor.row } else cursor;
     }
     pub const insert_start_vim_meta: Meta = .{ .description = "Mark the start of an insert for its count (vim)", .arguments = &.{.string} };
 
@@ -576,10 +598,10 @@ const cmds_ = struct {
             primary.cursor = .{ .row = @min(range.anchor.row, range.head.row) };
             ed.cursels.clearRetainingCapacity();
             (try ed.cursels.addOne(ed.allocator)).* = primary;
-            join_rows.clearRetainingCapacity();
-            try join_rows.append(ed.allocator, @max(range.anchor.row, range.head.row) -| primary.cursor.row);
+            state().join_rows.clearRetainingCapacity();
+            try state().join_rows.append(SessionContext.current().allocator, @max(range.anchor.row, range.head.row) -| primary.cursor.row);
         } else {
-            join_rows.clearRetainingCapacity();
+            state().join_rows.clearRetainingCapacity();
             for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
                 var joins = (count orelse 2) -| 1;
                 if (cursel.selection != null) {
@@ -590,7 +612,7 @@ const cmds_ = struct {
                     cursel.selection = null;
                     cursel.meta = .empty;
                 }
-                try join_rows.append(ed.allocator, joins);
+                try state().join_rows.append(SessionContext.current().allocator, joins);
             };
         }
         const b = try ed.buf_for_update();
@@ -598,7 +620,7 @@ const cmds_ = struct {
         var idx: usize = 0;
         for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
             defer idx += 1;
-            const joins = @min(@max(join_rows.items[idx], 1), last -| cursel.cursor.row);
+            const joins = @min(@max(state().join_rows.items[idx], 1), last -| cursel.cursor.row);
             root = try join_lines(ed, root, cursel, joins, b.allocator);
         };
         try ed.update_buf(root, ctx.now);
@@ -1352,7 +1374,7 @@ const cmds_ = struct {
         var digit: usize = 0;
         if (!try ctx.args.match(.{ tp.extract(&mode), tp.extract(&digit) }))
             return error.InvalidOperatorCountArgument;
-        operator_count = .{ .before = take_count() orelse 1, .after = digit };
+        state().operator_count = .{ .before = take_count() orelse 1, .after = digit };
         try cmd("enter_mode", command.fmt(.{mode}));
     }
     pub const operator_count_vim_meta: Meta = .{ .description = "Start a count after an operator (vim)", .arguments = &.{ .string, .integer } };
@@ -1360,13 +1382,13 @@ const cmds_ = struct {
     pub fn operator_count_digit_vim(_: *void, ctx: Ctx) Result {
         var digit: usize = 0;
         if (!try ctx.args.match(.{tp.extract(&digit)})) return error.InvalidOperatorCountArgument;
-        operator_count.after = operator_count.after *| 10 +| digit;
+        state().operator_count.after = state().operator_count.after *| 10 +| digit;
     }
     pub const operator_count_digit_vim_meta: Meta = .{ .arguments = &.{.integer} };
 
     pub fn operator_count_apply_vim(_: *void, _: Ctx) Result {
-        @import("keybind").set_integer_argument(operator_count.before *| operator_count.after);
-        operator_count = .{};
+        @import("keybind").set_integer_argument(state().operator_count.before *| state().operator_count.after);
+        state().operator_count = .{};
     }
     pub const operator_count_apply_vim_meta: Meta = .{};
 
@@ -1392,7 +1414,7 @@ const cmds_ = struct {
             return error.InvalidCharMotionArgument;
         const motion = std.meta.stringToEnum(CharMotion, motion_name) orelse return error.InvalidCharMotionArgument;
         const op = std.meta.stringToEnum(CharMotionOp, op_name) orelse return error.InvalidCharMotionArgument;
-        pending_char_motion = .{ .motion = motion, .op = op, .count = take_count() orelse 1 };
+        state().pending_char_motion = .{ .motion = motion, .op = op, .count = take_count() orelse 1 };
         try cmd("move_to_char", command.fmt(.{switch (motion) {
             .f, .t => "char_motion_right_vim",
             .F, .T => "char_motion_left_vim",
@@ -1436,7 +1458,7 @@ const cmds_ = struct {
         const ed = mv.get_active_editor() orelse return;
         const click = try mouse_args(ctx);
         const visual = ed.get_primary().selection != null;
-        mouse_drag_unit = .char;
+        state().mouse_drag_unit = .char;
         try ed.primary_click(click.y, click.x, .{ .alt_click = click.alt_click, .jump = click.jump });
         if (visual) try cmd("enter_mode", command.fmt(.{"normal"}));
         const root = try ed.buf_root();
@@ -1453,10 +1475,10 @@ const cmds_ = struct {
         const click = try mouse_args(ctx);
         const root = try ed.buf_root();
         const pos = mouse_pos(ed, root, click) orelse return;
-        mouse_word = word_bounds_vim(root, pos, ed.metrics);
-        mouse_drag_unit = .word;
+        state().mouse_word = word_bounds_vim(root, pos, ed.metrics);
+        state().mouse_drag_unit = .word;
         try enter_visual_for_mouse(ed, "visual", pos);
-        visual_set_range(root, ed.get_primary(), mouse_word.anchor, mouse_word.head, ed.metrics);
+        visual_set_range(root, ed.get_primary(), state().mouse_word.anchor, state().mouse_word.head, ed.metrics);
         ed.clamp(ctx.now);
     }
     pub const mouse_double_click_vim_meta: Meta = .{ .arguments = &.{ .integer, .integer, .boolean, .boolean } };
@@ -1467,8 +1489,8 @@ const cmds_ = struct {
         const click = try mouse_args(ctx);
         const root = try ed.buf_root();
         const pos = mouse_pos(ed, root, click) orelse return;
-        mouse_line_row = pos.row;
-        mouse_drag_unit = .line;
+        state().mouse_line_row = pos.row;
+        state().mouse_drag_unit = .line;
         try enter_visual_for_mouse(ed, "visual line", pos);
         ed.selection_mode = .line;
         visual_line_set_range(root, ed.get_primary(), pos, pos, ed.metrics);
@@ -1482,7 +1504,7 @@ const cmds_ = struct {
         const drag = try mouse_args(ctx);
         const root = try ed.buf_root();
         const pos = mouse_pos(ed, root, .{ .y = @max(drag.y, 0), .x = @max(drag.x, 0) }) orelse return;
-        switch (mouse_drag_unit) {
+        switch (state().mouse_drag_unit) {
             .char => {
                 const primary = ed.get_primary();
                 const anchor = if (primary.selection == null) blk: {
@@ -1494,12 +1516,12 @@ const cmds_ = struct {
             },
             .word => {
                 const word = word_bounds_vim(root, pos, ed.metrics);
-                if (pos.right_of(mouse_word.anchor) or pos.eql(mouse_word.anchor))
-                    visual_set_range(root, ed.get_primary(), mouse_word.anchor, if (word.head.right_of(mouse_word.head)) word.head else mouse_word.head, ed.metrics)
+                if (pos.right_of(state().mouse_word.anchor) or pos.eql(state().mouse_word.anchor))
+                    visual_set_range(root, ed.get_primary(), state().mouse_word.anchor, if (word.head.right_of(state().mouse_word.head)) word.head else state().mouse_word.head, ed.metrics)
                 else
-                    visual_set_range(root, ed.get_primary(), mouse_word.head, word.anchor, ed.metrics);
+                    visual_set_range(root, ed.get_primary(), state().mouse_word.head, word.anchor, ed.metrics);
             },
-            .line => visual_line_set_range(root, ed.get_primary(), .{ .row = mouse_line_row }, pos, ed.metrics),
+            .line => visual_line_set_range(root, ed.get_primary(), .{ .row = state().mouse_line_row }, pos, ed.metrics),
         }
         ed.clamp(ctx.now);
     }
@@ -1529,7 +1551,7 @@ const cmds_ = struct {
     pub fn replace_char_input_vim(_: *void, ctx: Ctx) Result {
         var mode_name: []const u8 = undefined;
         if (!try ctx.args.match(.{tp.extract(&mode_name)})) return error.InvalidReplaceCharArgument;
-        pending_replace = .{
+        state().pending_replace = .{
             .mode = std.meta.stringToEnum(ReplaceMode, mode_name) orelse return error.InvalidReplaceCharArgument,
             .count = take_count() orelse 1,
         };
@@ -1545,8 +1567,8 @@ const cmds_ = struct {
         @memcpy(egc, egc_[0..egc.len]);
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
-        switch (pending_replace.mode) {
-            .normal => try replace_chars_vim(ed, ctx, egc, pending_replace.count),
+        switch (state().pending_replace.mode) {
+            .normal => try replace_chars_vim(ed, ctx, egc, state().pending_replace.count),
             .visual => {
                 try cmd("exit_mini_mode", .empty_from(ctx));
                 try visual_replace_chars(ed, ctx, egc);
@@ -1561,7 +1583,6 @@ const VisualMode = enum { char, line, block };
 const VisualArea = struct { mode: VisualMode, anchor: Cursor, head: Cursor };
 
 const VisualAreas = struct { key: u64 = 0, live: ?VisualArea = null, previous: ?VisualArea = null };
-var visual_areas: [16]VisualAreas = @splat(.{});
 
 fn visual_area_key(ed: *const Editor) ?u64 {
     return std.hash.Wyhash.hash(0, ed.file_path orelse return null);
@@ -1569,15 +1590,15 @@ fn visual_area_key(ed: *const Editor) ?u64 {
 
 fn visual_areas_of(ed: *Editor) ?*VisualAreas {
     const key = visual_area_key(ed) orelse return null;
-    var idx: usize = visual_areas.len - 1;
-    for (visual_areas, 0..) |areas, i| if (areas.key == key) {
+    var idx: usize = state().visual_areas.len - 1;
+    for (state().visual_areas, 0..) |areas, i| if (areas.key == key) {
         idx = i;
         break;
     };
-    const found = visual_areas[idx];
-    std.mem.copyBackwards(VisualAreas, visual_areas[1 .. idx + 1], visual_areas[0..idx]);
-    visual_areas[0] = if (found.key == key) found else .{ .key = key };
-    return &visual_areas[0];
+    const found = state().visual_areas[idx];
+    std.mem.copyBackwards(VisualAreas, state().visual_areas[1 .. idx + 1], state().visual_areas[0..idx]);
+    state().visual_areas[0] = if (found.key == key) found else .{ .key = key };
+    return &state().visual_areas[0];
 }
 
 fn record_visual_area(mode: VisualMode, anchor: Cursor, head: Cursor) void {
@@ -1641,10 +1662,6 @@ fn select_visual_area(ed: *Editor, ctx: command.Context, area: VisualArea) comma
 
 const MouseArgs = struct { y: c_int, x: c_int, alt_click: bool = false, jump: bool = false };
 
-var mouse_drag_unit: enum { char, word, line } = .char;
-var mouse_word: VisualRange = .{ .anchor = .{}, .head = .{} };
-var mouse_line_row: usize = 0;
-
 fn mouse_args(ctx: command.Context) !MouseArgs {
     var args: MouseArgs = .{ .y = 0, .x = 0 };
     if (!try ctx.args.match(.{ tp.extract(&args.y), tp.extract(&args.x), tp.extract(&args.alt_click), tp.extract(&args.jump) }))
@@ -1679,7 +1696,6 @@ fn enter_visual_for_mouse(ed: *Editor, mode: []const u8, pos: Cursor) command.Re
 }
 
 const ReplaceMode = enum { normal, visual };
-var pending_replace: struct { mode: ReplaceMode, count: usize } = .{ .mode = .normal, .count = 1 };
 
 fn replace_chars_vim(ed: *Editor, ctx: command.Context, egc: []const u8, count: usize) command.Result {
     const root_ = try ed.buf_root();
@@ -1762,8 +1778,6 @@ fn visual_replace_chars(ed: *Editor, ctx: command.Context, egc_: []const u8) com
     ed.clamp(ctx.now);
 }
 
-var operator_count: struct { before: usize = 1, after: usize = 0 } = .{};
-
 fn take_count() ?usize {
     const keybind = @import("keybind");
     const count = keybind.current_integer_argument();
@@ -1802,17 +1816,13 @@ const CharTarget = struct {
     }
 };
 
-// the last f, t, F or T, for ; and , (global)
-var last_char_target: ?CharTarget = null;
-var pending_char_motion: struct { motion: CharMotion, op: CharMotionOp, count: usize } = .{ .motion = .f, .op = .move, .count = 1 };
-
 fn char_motion_pending(ctx: command.Context) command.Result {
     var egc: []const u8 = undefined;
     if (!try ctx.args.match(.{tp.extract(&egc)})) return error.InvalidCharMotionArgument;
-    const target: CharTarget = .init(pending_char_motion.motion, egc);
+    const target: CharTarget = .init(state().pending_char_motion.motion, egc);
     try cmd("exit_mini_mode", .empty_from(ctx));
-    last_char_target = target;
-    try run_char_motion(ctx, target, pending_char_motion.op, pending_char_motion.count, false);
+    state().last_char_target = target;
+    try run_char_motion(ctx, target, state().pending_char_motion.op, state().pending_char_motion.count, false);
 }
 
 fn repeat_char_motion(ctx: command.Context, direction: enum { same, reverse }) command.Result {
@@ -1820,14 +1830,14 @@ fn repeat_char_motion(ctx: command.Context, direction: enum { same, reverse }) c
     if (!try ctx.args.match(.{tp.extract(&op_name)})) return error.InvalidCharMotionArgument;
     const op = std.meta.stringToEnum(CharMotionOp, op_name) orelse return error.InvalidCharMotionArgument;
     const count = take_count() orelse 1;
-    const last = last_char_target orelse return;
+    const last = state().last_char_target orelse return;
     try run_char_motion(ctx, if (direction == .reverse) last.reversed() else last, op, count, true);
 }
 
 fn run_char_motion(ctx: command.Context, target: CharTarget, op: CharMotionOp, count: usize, repeat: bool) command.Result {
     const mv = tui.mainview() orelse return;
     const ed = mv.get_active_editor() orelse return;
-    char_find = .{ .target = target, .count = count, .repeat = repeat };
+    state().char_find = .{ .target = target, .count = count, .repeat = repeat };
     switch (op) {
         .move => try move_cursors(.empty_from(ctx), char_find_move),
         .visual => try visual_move(.empty_from(ctx), char_find_move),
@@ -1843,10 +1853,8 @@ fn run_char_motion(ctx: command.Context, target: CharTarget, op: CharMotionOp, c
     }
 }
 
-var char_find: struct { target: CharTarget, count: usize, repeat: bool } = undefined;
-
 fn char_find_move(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-    cursor.* = find_char_vim(root, cursor.*, char_find.target, char_find.count, char_find.repeat, metrics) orelse return error.Stop;
+    cursor.* = find_char_vim(root, cursor.*, state().char_find.target, state().char_find.count, state().char_find.repeat, metrics) orelse return error.Stop;
     cursor.target = cursor.col;
 }
 
@@ -3100,8 +3108,6 @@ fn mark_unused_indent(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metric
     cursel.set_meta_fixed(.{ "vai", cursor.row, cursor.col });
 }
 
-var join_rows: std.ArrayList(usize) = .empty;
-
 fn join_lines(ed: *Editor, root_: Buffer.Root, cursel: *CurSel, joins: usize, allocator: Allocator) !Buffer.Root {
     var root = root_;
     const row = cursel.cursor.row;
@@ -3135,11 +3141,9 @@ fn is_close_paren(c: []const u8) bool {
     return c[0] == ')';
 }
 
-var insert_repeat: struct { count: usize = 1, start: Cursor = .{}, lines: bool = false } = .{};
-
 fn repeat_insert(ed: *Editor, ctx: command.Context) command.Result {
-    const repeat = insert_repeat;
-    insert_repeat = .{};
+    const repeat = state().insert_repeat;
+    state().insert_repeat = .{};
     if (repeat.count <= 1) return;
     const end = ed.get_primary().cursor;
     if (repeat.start.right_of(end)) return;
