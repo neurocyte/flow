@@ -105,7 +105,7 @@ pub fn receive(self: *Self, from: tp.pid_ref, m: tp.message) error{Exit}!bool {
         return true;
     } else if (try m.match(.{ MouseEvent.Type.release, MouseEvent.Button.left, tp.more })) {
         self.active = false;
-        self.set_hover(self.pointer_over);
+        self.hover = self.pointer_over;
         tui.need_render(@src());
         return true;
     } else if (try m.match(.{ MouseEvent.Type.drag, MouseEvent.Button.left, tp.extract(&coord), tp.any })) {
