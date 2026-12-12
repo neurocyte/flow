@@ -2483,6 +2483,12 @@ const cmds = struct {
     }
     pub const toggle_completion_insert_mode_meta: Meta = .{ .description = "Toggle completion insert mode" };
 
+    pub fn set_completion_insert_mode(self: *Self, ctx: Ctx) Result {
+        if (!try ctx.args.match(.{tp.extract(&self.config_.completion_insert_mode)}))
+            return error.InvalidSetCompletionInsertModeArgument;
+    }
+    pub const set_completion_insert_mode_meta: Meta = .{ .arguments = &.{.string} };
+
     pub fn toggle_completion_info(self: *Self, _: Ctx) Result {
         self.config_.completion_info_mode = switch (self.config_.completion_info_mode) {
             .none => .box,
