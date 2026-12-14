@@ -49,10 +49,8 @@ pub fn load_entries(palette: *Type) !usize {
     try palette.value.commands.init(palette);
     errdefer palette.value.commands.deinit();
     palette.value.start = editor.get_primary().*;
-    var iter: []const u8 = editor.completions.data.items;
-    while (iter.len > 0) {
-        var cbor_item: []const u8 = undefined;
-        if (!try cbor.matchValue(&iter, cbor.extract_cbor(&cbor_item))) return error.BadCompletion;
+    var iter = editor.completions.iterator();
+    while (try iter.next()) |cbor_item| {
         const values = get_values(cbor_item);
 
         if (palette.value.query == null) if (get_query_selection(editor, values)) |query| {

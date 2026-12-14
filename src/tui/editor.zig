@@ -545,21 +545,82 @@ pub const Editor = struct {
 
     const HoverPos = struct { row: usize, col: usize };
 
-    pub const CompletionSource = enum { lsp, external };
+    pub const CompletionSource = enum { lsp, pushed };
+
+    const CompletionBucket = struct {
+        source: CompletionSource,
+        data: std.ArrayList(u8) = .empty,
+        is_incomplete: bool = false,
+        done: bool = false,
+    };
 
     const CompletionState = struct {
-        data: std.ArrayList(u8) = .empty,
+        buckets: std.ArrayList(CompletionBucket) = .empty,
         row: usize = 0,
         col: usize = 0,
-        is_complete: bool = true,
-        source: CompletionSource = .lsp,
 
         const empty: @This() = .{};
 
         pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
-            self.data.deinit(allocator);
+            for (self.buckets.items) |*b| b.data.deinit(allocator);
+            self.buckets.deinit(allocator);
             self.* = .empty;
         }
+
+        pub fn add_bucket(self: *@This(), allocator: std.mem.Allocator, source: CompletionSource) error{OutOfMemory}!*CompletionBucket {
+            const new = try self.buckets.addOne(allocator);
+            new.* = .{ .source = source };
+            return new;
+        }
+
+        pub fn bucket(self: *@This(), source: CompletionSource) ?*CompletionBucket {
+            for (self.buckets.items) |*b| if (b.source == source) return b;
+            return null;
+        }
+
+        pub fn is_done(self: *const @This()) bool {
+            for (self.buckets.items) |b| if (!b.done) return false;
+            return true;
+        }
+
+        pub fn is_empty(self: *const @This()) bool {
+            for (self.buckets.items) |b| if (b.data.items.len > 0) return false;
+            return true;
+        }
+
+        pub fn is_pushed(self: *const @This()) bool {
+            if (self.buckets.items.len == 0) return false;
+            for (self.buckets.items) |b| if (b.source != .pushed) return false;
+            return true;
+        }
+
+        pub fn dupe_items(self: *const @This(), allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
+            var items: std.ArrayList(u8) = .empty;
+            errdefer items.deinit(allocator);
+            for (self.buckets.items) |b| try items.appendSlice(allocator, b.data.items);
+            return items.toOwnedSlice(allocator);
+        }
+
+        pub fn iterator(self: *const @This()) Iterator {
+            return .{ .buckets = self.buckets.items };
+        }
+
+        pub const Iterator = struct {
+            buckets: []const CompletionBucket,
+            next_bucket: usize = 0,
+            iter: []const u8 = &.{},
+
+            pub fn next(self: *Iterator) cbor.Error!?[]const u8 {
+                while (self.iter.len == 0) {
+                    if (self.next_bucket >= self.buckets.len) return null;
+                    self.iter = self.buckets[self.next_bucket].data.items;
+                    self.next_bucket += 1;
+                }
+                var item: []const u8 = undefined;
+                if (!try cbor.matchValue(&self.iter, cbor.extract_cbor(&item))) return error.InvalidType;
+                return item;
+            }
+        };
     };
 
     var last_completion_token: u32 = 0;
@@ -577,8 +638,12 @@ pub const Editor = struct {
             return if (self.pending) |*p| &p.state else null;
         }
 
-        pub fn start(self: *@This(), token: u32, row: usize, col: usize) void {
-            self.pending = .{ .token = token, .state = .{ .row = row, .col = col } };
+        pub fn start(self: *@This(), allocator: std.mem.Allocator, token: u32, row: usize, col: usize) error{OutOfMemory}!void {
+            self.deinit(allocator);
+            var state: CompletionState = .{ .row = row, .col = col };
+            errdefer state.deinit(allocator);
+            _ = try state.add_bucket(allocator, .lsp);
+            self.pending = .{ .token = token, .state = state };
         }
 
         pub fn get(self: *@This(), token: u32) ?*CompletionState {
@@ -7144,7 +7209,7 @@ pub const Editor = struct {
     }
 
     pub fn resolve_completion(self: *Self, item: cbor.Raw, text_edits: cbor.Raw) void {
-        if (self.completions.source != .lsp) return;
+        if (self.completions.is_pushed()) return;
         const token: u32 = @max(1, @as(u32, @truncate(std.hash.Wyhash.hash(0, item.bytes))));
         if (self.completion_resolve.token == token) return;
         self.reset_completion_resolve();
@@ -8753,7 +8818,7 @@ pub const Editor = struct {
         }
         const source_location = try self.primary_cursor_source_location() orelse return;
         const token = CompletionRequest.next_token(&last_completion_token);
-        self.completions_request.start(token, cursor.row, cursor.col);
+        try self.completions_request.start(self.allocator, token, cursor.row, cursor.col);
         if (tui.config().completion_info_mode == .panel) if (!mv.is_any_panel_view_showing())
             self.clamp_offset(mv.get_panel_height(), ctx.now);
         project_manager.completion(source_location, token) catch |e| {
@@ -9403,10 +9468,11 @@ pub const Editor = struct {
 
     pub fn add_completion(self: *Self, token: u32, row: usize, col: usize, is_incomplete: bool, msg: tp.message) Result {
         const request = self.completions_request.get(token) orelse return;
+        const bucket = request.bucket(.lsp) orelse return;
         request.row = row;
         request.col = col;
-        try request.data.appendSlice(self.allocator, msg.buf);
-        request.is_complete = is_incomplete;
+        try bucket.data.appendSlice(self.allocator, msg.buf);
+        bucket.is_incomplete = is_incomplete;
     }
 
     pub fn owns_completion(self: *const Self, token: u32) bool {
@@ -9419,8 +9485,11 @@ pub const Editor = struct {
     }
 
     pub fn add_completion_done(self: *Self, token: u32, ctx: Context) anyerror!bool {
-        const request = self.completions_request.finish(token) orelse return false;
-        return self.set_completions(request, ctx);
+        const request = self.completions_request.get(token) orelse return false;
+        const bucket = request.bucket(.lsp) orelse return false;
+        bucket.done = true;
+        if (!request.is_done()) return false;
+        return self.set_completions(self.completions_request.finish(token) orelse return false, ctx);
     }
 
     fn set_completions(self: *Self, completions: CompletionState, ctx: Context) anyerror!bool {
@@ -9429,13 +9498,13 @@ pub const Editor = struct {
         self.completions = completions;
 
         if (command.log_execute) {
-            var iter: []const u8 = self.completions.data.items;
+            var iter = self.completions.iterator();
             var count: usize = 0;
-            while (iter.len > 0) : (count += 1) try cbor.skipValue(&iter);
+            while (try iter.next()) |_| count += 1;
             self.logger.print("completions: {d}", .{count});
         }
 
-        var open_completions = self.completions.data.items.len > 0;
+        var open_completions = !self.completions.is_empty();
         const update_completion = "update_completion";
         if (command.get_id(update_completion)) |cmd_id| {
             try tp.self_pid().send(.{ "cmd", cmd_id });
@@ -9471,7 +9540,7 @@ pub const Editor = struct {
         if (!(try ctx.args.match(.{tp.extract_cbor(&items)}) or
             try ctx.args.match(.{ tp.extract_cbor(&items), tp.extract(&style) })))
             return error.InvalidShowCompletionsArgument;
-        return self.show_external_completions(items, try completion_style(style), ctx);
+        return self.show_pushed_completions(items, try completion_style(style), ctx);
     }
     pub const show_completions_meta: Meta = .{ .arguments = &.{ .array, .string } };
 
@@ -9487,7 +9556,7 @@ pub const Editor = struct {
             return error.BufferNotFound;
         const items = try cbor.fromJsonAlloc(self.allocator, buffer.store_to_string_cached(buffer.root, .lf));
         defer self.allocator.free(items);
-        return self.show_external_completions(items, try completion_style(style), ctx);
+        return self.show_pushed_completions(items, try completion_style(style), ctx);
     }
     pub const show_completions_from_buffer_meta: Meta = .{ .arguments = &.{ .string, .string } };
 
@@ -9496,15 +9565,17 @@ pub const Editor = struct {
         return std.meta.stringToEnum(@import("config").CompletionStyle, name) orelse error.InvalidCompletionStyle;
     }
 
-    fn show_external_completions(self: *Self, items: []const u8, style: ?@import("config").CompletionStyle, ctx: Context) Result {
+    fn show_pushed_completions(self: *Self, items: []const u8, style: ?@import("config").CompletionStyle, ctx: Context) Result {
         const cursor = self.get_primary().cursor;
-        var completions: CompletionState = .{ .row = cursor.row, .col = cursor.col, .source = .external };
+        var completions: CompletionState = .{ .row = cursor.row, .col = cursor.col };
         errdefer completions.deinit(self.allocator);
-        try write_external_completions(self.allocator, &completions.data, items, self.file_path orelse "", cursor);
+        const bucket = try completions.add_bucket(self.allocator, .pushed);
+        bucket.done = true;
+        try write_pushed_completions(self.allocator, &bucket.data, items, self.file_path orelse "", cursor);
 
         self.completions_request.deinit(self.allocator);
         self.completions_refresh_pending = false;
-        const shown = completions.data.items.len > 0;
+        const shown = !completions.is_empty();
         const open_overlay = try self.set_completions(completions, ctx);
         if (ctx.reply) |reply| if (shown) {
             self.completions_reply = reply;
@@ -9515,7 +9586,7 @@ pub const Editor = struct {
         if (open_overlay) try @import("mainview.zig").open_completions(style, ctx);
     }
 
-    fn write_external_completions(allocator: std.mem.Allocator, data: *std.ArrayList(u8), items: []const u8, file_path: []const u8, cursor: Cursor) !void {
+    fn write_pushed_completions(allocator: std.mem.Allocator, data: *std.ArrayList(u8), items: []const u8, file_path: []const u8, cursor: Cursor) !void {
         var writer: std.Io.Writer.Allocating = .fromArrayList(allocator, data);
         defer data.* = writer.toArrayList();
         var iter = items;

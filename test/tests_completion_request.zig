@@ -16,24 +16,26 @@ test "a reply with an old token changes nothing" {
     defer request.deinit(a);
 
     const old = CompletionRequest.next_token(&last);
-    request.start(old, 3, 7);
+    try request.start(a, old, 3, 7);
     var done = request.finish(old) orelse return error.TestUnexpectedResult;
     done.deinit(a);
 
     const new = CompletionRequest.next_token(&last);
-    request.start(new, 4, 2);
+    try request.start(a, new, 4, 2);
     try std.testing.expect(new != old);
 
     try std.testing.expect(request.get(old) == null);
     try std.testing.expect(request.finish(old) == null);
 
     const state = request.get(new) orelse return error.TestUnexpectedResult;
-    try state.data.appendSlice(a, "item");
+    try (state.bucket(.lsp) orelse return error.TestUnexpectedResult).data.appendSlice(a, "item");
     try std.testing.expectEqual(@as(usize, 4), state.row);
 
     var result = request.finish(new) orelse return error.TestUnexpectedResult;
     defer result.deinit(a);
-    try std.testing.expectEqualStrings("item", result.data.items);
+    const items = try result.dupe_items(a);
+    defer a.free(items);
+    try std.testing.expectEqualStrings("item", items);
     try std.testing.expect(request.is_pending() == null);
 }
 
@@ -43,9 +45,9 @@ test "a dropped request frees its items" {
     defer request.deinit(a);
 
     const token = CompletionRequest.next_token(&last);
-    request.start(token, 0, 0);
+    try request.start(a, token, 0, 0);
     const state = request.get(token) orelse return error.TestUnexpectedResult;
-    try state.data.appendSlice(a, "item");
+    try (state.bucket(.lsp) orelse return error.TestUnexpectedResult).data.appendSlice(a, "item");
     request.deinit(a);
     try std.testing.expect(request.get(token) == null);
 }
@@ -53,4 +55,56 @@ test "a dropped request frees its items" {
 test "tokens skip zero when they wrap" {
     var last: u32 = std.math.maxInt(u32);
     try std.testing.expectEqual(@as(u32, 1), CompletionRequest.next_token(&last));
+}
+
+test "a request starts with one LSP bucket that is not done" {
+    var last: u32 = 0;
+    var request: CompletionRequest = .{};
+    defer request.deinit(a);
+
+    const token = CompletionRequest.next_token(&last);
+    try request.start(a, token, 0, 0);
+    const state = request.get(token) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(usize, 1), state.buckets.items.len);
+    const lsp = state.bucket(.lsp) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(!state.is_done());
+    try std.testing.expect(state.is_empty());
+    try std.testing.expect(!state.is_pushed());
+    lsp.done = true;
+    try std.testing.expect(state.is_done());
+}
+
+test "a request is done only when every bucket is done" {
+    var last: u32 = 0;
+    var request: CompletionRequest = .{};
+    defer request.deinit(a);
+
+    const token = CompletionRequest.next_token(&last);
+    try request.start(a, token, 0, 0);
+    const state = request.get(token) orelse return error.TestUnexpectedResult;
+    const other = try state.add_bucket(a, .pushed);
+    (state.bucket(.lsp) orelse return error.TestUnexpectedResult).done = true;
+    try std.testing.expect(!state.is_done());
+    other.done = true;
+    try std.testing.expect(state.is_done());
+}
+
+test "items iterate over all buckets in order" {
+    var last: u32 = 0;
+    var request: CompletionRequest = .{};
+    defer request.deinit(a);
+
+    const token = CompletionRequest.next_token(&last);
+    try request.start(a, token, 0, 0);
+    const state = request.get(token) orelse return error.TestUnexpectedResult;
+    _ = try state.add_bucket(a, .pushed); // an empty bucket is skipped
+    const second = try state.add_bucket(a, .pushed);
+    try (state.bucket(.lsp) orelse return error.TestUnexpectedResult).data.appendSlice(a, &.{ 0x61, 'a', 0x61, 'b' }); // "a", "b"
+    try second.data.appendSlice(a, &.{ 0x61, 'c' }); // "c"
+    try std.testing.expect(!state.is_empty());
+
+    var iter = state.iterator();
+    const expected = [_][]const u8{ &.{ 0x61, 'a' }, &.{ 0x61, 'b' }, &.{ 0x61, 'c' } };
+    for (expected) |item| try std.testing.expectEqualSlices(u8, item, (try iter.next()) orelse return error.TestUnexpectedResult);
+    try std.testing.expect(try iter.next() == null);
 }

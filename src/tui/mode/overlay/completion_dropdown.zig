@@ -63,7 +63,7 @@ pub fn load_entries(self: *Type) !usize {
     self.value.cursor = self.value.editor.get_primary().cursor;
     self.value.query = null;
     self.allocator.free(self.value.data);
-    self.value.data = try self.allocator.dupe(u8, self.value.editor.completions.data.items);
+    self.value.data = try self.value.editor.completions.dupe_items(self.allocator);
     var iter: []const u8 = self.value.data;
     while (iter.len > 0) {
         var cbor_item: []const u8 = undefined;
@@ -165,10 +165,10 @@ fn maybe_update_query(self: *Type, cursor: Buffer.Cursor) error{OutOfMemory}!voi
             try update_query_text(self, cursor);
     } else try update_query_text(self, cursor);
 
-    if (self.match_count == 0) switch (self.value.editor.completions.source) {
-        .lsp => tp.self_pid().send(.{ "cmd", "completion" }) catch |e| self.logger.err(module_name, e),
-        .external => tp.self_pid().send(.{ "cmd", "palette_menu_cancel" }) catch |e| self.logger.err(module_name, e),
-    };
+    if (self.match_count == 0) {
+        const cmd = if (self.value.editor.completions.is_pushed()) "palette_menu_cancel" else "completion";
+        tp.self_pid().send(.{ "cmd", cmd }) catch |e| self.logger.err(module_name, e);
+    }
 }
 
 fn update_query_text(self: *Type, cursor: ed.Cursor) error{OutOfMemory}!void {
@@ -529,7 +529,7 @@ const cmds = struct {
     const Result = command.Result;
 
     pub fn update_completion(self: *Type, _: Ctx) Result {
-        if (self.value.editor.completions.source == .lsp and tui.config().completion_trigger == .automatic and self.value.editor.get_last_trigger_char() == null)
+        if (!self.value.editor.completions.is_pushed() and tui.config().completion_trigger == .automatic and self.value.editor.get_last_trigger_char() == null)
             return tp.self_pid().send(.{ "cmd", "palette_menu_cancel" }) catch |e| self.logger.err(module_name, e);
 
         clear_entries(self);
