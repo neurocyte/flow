@@ -3322,16 +3322,15 @@ const cmds = struct {
         })) return error.InvalidAddDiagnosticArgument;
         var file_path_buf: [std.fs.max_path_bytes]u8 = undefined;
         file_path = project_manager.normalize_file_path(file_path, &file_path_buf);
-        if (self.get_active_editor()) |editor| if (std.mem.eql(u8, file_path, editor.file_path orelse "")) {
-            const open_completions = try editor.add_completion_done(token, .empty_from(ctx));
-            if (open_completions) {
-                switch (tui.config().completion_style) {
-                    .palette => try tui.open_overlay(@import("mode/overlay/completion_palette.zig").Type, .empty_from(ctx)),
-                    .dropdown => try tui.open_overlay(@import("mode/overlay/completion_dropdown.zig").Type, .empty_from(ctx)),
-                }
-                tui.need_render(@src());
+        const editor = self.get_editor_for_file(file_path) orelse return;
+        if (self.get_active_editor() != editor) return editor.drop_completion(token);
+        if (try editor.add_completion_done(token, .empty_from(ctx))) {
+            switch (tui.config().completion_style) {
+                .palette => try tui.open_overlay(@import("mode/overlay/completion_palette.zig").Type, .empty_from(ctx)),
+                .dropdown => try tui.open_overlay(@import("mode/overlay/completion_dropdown.zig").Type, .empty_from(ctx)),
             }
-        };
+            tui.need_render(@src());
+        }
     }
     pub const add_completion_done_meta: Meta = .{
         .arguments = &.{

@@ -923,7 +923,10 @@ const Process = struct {
         } else if (try cbor.match(m.buf, .{ "symbols", tp.extract(&project_directory), tp.extract(&path) })) {
             self.symbols(from, project_directory, path) catch |e| return from.forward_error(e, @errorReturnTrace()) catch error.ClientFailed;
         } else if (try cbor.match(m.buf, .{ "completion", tp.extract(&project_directory), tp.extract(&source_location), tp.extract(&token) })) {
-            self.completion(from, project_directory, &source_location, token) catch |e| return from.forward_error(e, @errorReturnTrace()) catch error.ClientFailed;
+            self.completion(from, project_directory, &source_location, token) catch |e| {
+                LSPClient.send_completion_done(from, token, source_location.src.path, source_location.src.line, source_location.src.column);
+                return from.forward_error(e, @errorReturnTrace()) catch error.ClientFailed;
+            };
         } else if (try cbor.match(m.buf, .{ "completion_resolve", tp.extract(&project_directory), tp.extract(&path), tp.extract(&token), tp.extract_cbor(&item) })) {
             self.completion_resolve(from, project_directory, path, token, item) catch |e| return from.forward_error(e, @errorReturnTrace()) catch error.ClientFailed;
         } else if (try cbor.match(m.buf, .{ "code_actions", tp.extract(&project_directory), tp.extract(&path), .{ tp.extract(&range.start.line), tp.extract(&range.start.character), tp.extract(&range.end.line), tp.extract(&range.end.character) }, tp.extract(&text), tp.extract(&code_action_trigger), tp.extract(&token) })) {

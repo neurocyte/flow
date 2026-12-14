@@ -11,14 +11,17 @@ test "done without a pending request is ignored" {
 }
 
 test "a reply with an old token changes nothing" {
+    var last: u32 = 0;
     var request: CompletionRequest = .{};
     defer request.deinit(a);
 
-    const old = request.start(3, 7);
+    const old = CompletionRequest.next_token(&last);
+    request.start(old, 3, 7);
     var done = request.finish(old) orelse return error.TestUnexpectedResult;
     done.deinit(a);
 
-    const new = request.start(4, 2);
+    const new = CompletionRequest.next_token(&last);
+    request.start(new, 4, 2);
     try std.testing.expect(new != old);
 
     try std.testing.expect(request.get(old) == null);
@@ -34,8 +37,20 @@ test "a reply with an old token changes nothing" {
     try std.testing.expect(request.is_pending() == null);
 }
 
-test "tokens skip zero when they wrap" {
-    var request: CompletionRequest = .{ .last_token = std.math.maxInt(u32) };
+test "a dropped request frees its items" {
+    var last: u32 = 0;
+    var request: CompletionRequest = .{};
     defer request.deinit(a);
-    try std.testing.expectEqual(@as(u32, 1), request.start(0, 0));
+
+    const token = CompletionRequest.next_token(&last);
+    request.start(token, 0, 0);
+    const state = request.get(token) orelse return error.TestUnexpectedResult;
+    try state.data.appendSlice(a, "item");
+    request.deinit(a);
+    try std.testing.expect(request.get(token) == null);
+}
+
+test "tokens skip zero when they wrap" {
+    var last: u32 = std.math.maxInt(u32);
+    try std.testing.expectEqual(@as(u32, 1), CompletionRequest.next_token(&last));
 }

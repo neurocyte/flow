@@ -557,19 +557,23 @@ pub const Editor = struct {
         }
     };
 
+    var last_completion_token: u32 = 0;
+
     const CompletionRequest = struct {
         pending: ?struct { token: u32, state: CompletionState } = null,
-        last_token: u32 = 0,
 
-        pub fn is_pending(self: *const @This()) ?CompletionState {
-            return if (self.pending) |p| p.state else null;
+        pub fn next_token(last: *u32) u32 {
+            last.* +%= 1;
+            if (last.* == 0) last.* = 1;
+            return last.*;
         }
 
-        pub fn start(self: *@This(), row: usize, col: usize) u32 {
-            self.last_token +%= 1;
-            if (self.last_token == 0) self.last_token = 1;
-            self.pending = .{ .token = self.last_token, .state = .{ .row = row, .col = col } };
-            return self.last_token;
+        pub fn is_pending(self: *const @This()) ?*const CompletionState {
+            return if (self.pending) |*p| &p.state else null;
+        }
+
+        pub fn start(self: *@This(), token: u32, row: usize, col: usize) void {
+            self.pending = .{ .token = token, .state = .{ .row = row, .col = col } };
         }
 
         pub fn get(self: *@This(), token: u32) ?*CompletionState {
@@ -8736,7 +8740,8 @@ pub const Editor = struct {
             return;
         }
         const source_location = try self.primary_cursor_source_location() orelse return;
-        const token = self.completions_request.start(cursor.row, cursor.col);
+        const token = CompletionRequest.next_token(&last_completion_token);
+        self.completions_request.start(token, cursor.row, cursor.col);
         if (tui.config().completion_info_mode == .panel) if (!mv.is_any_panel_view_showing())
             self.clamp_offset(mv.get_panel_height(), ctx.now);
         project_manager.completion(source_location, token) catch |e| {
@@ -9390,6 +9395,11 @@ pub const Editor = struct {
         request.col = col;
         try request.data.appendSlice(self.allocator, msg.buf);
         request.is_complete = is_incomplete;
+    }
+
+    pub fn drop_completion(self: *Self, token: u32) void {
+        var request = self.completions_request.finish(token) orelse return;
+        request.deinit(self.allocator);
     }
 
     pub fn add_completion_done(self: *Self, token: u32, ctx: Context) anyerror!bool {

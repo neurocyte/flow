@@ -1238,10 +1238,9 @@ pub fn completion(self: *Self, from: tp.pid_ref, source_location: *const SourceL
         }
 
         pub fn receive(self_: @This(), response: tp.message) (CompletionError || cbor.Error)!void {
+            defer send_completion_done(self_.from.ref(), self_.token, self_.file_path, self_.row, self_.col);
             var result: []const u8 = undefined;
-            if (try cbor.match(response.buf, .{ "child", tp.string, "result", tp.null_ })) {
-                send_completion_done(self_.from.ref(), self_.token, self_.file_path, self_.row, self_.col);
-            } else if (try cbor.match(response.buf, .{ "child", tp.string, "result", tp.array })) {
+            if (try cbor.match(response.buf, .{ "child", tp.string, "result", tp.array })) {
                 if (try cbor.match(response.buf, .{ tp.any, tp.any, tp.any, tp.extract_cbor(&result) }))
                     try send_completion_items(self_.from.ref(), self_.token, self_.file_path, self_.row, self_.col, result, false);
             } else if (try cbor.match(response.buf, .{ "child", tp.string, "result", tp.map })) {
@@ -1283,10 +1282,8 @@ fn send_completion_list(to: tp.pid_ref, token: u32, file_path: []const u8, row: 
             try cbor.skipValue(&iter);
         }
     }
-    return if (items.len > 0)
-        send_completion_items(to, token, file_path, row, col, items, is_incomplete)
-    else
-        send_completion_done(to, token, file_path, row, col);
+    if (items.len > 0)
+        try send_completion_items(to, token, file_path, row, col, items, is_incomplete);
 }
 
 pub const CompletionItemError = error{
@@ -1302,10 +1299,9 @@ fn send_completion_items(to: tp.pid_ref, token: u32, file_path: []const u8, row:
         if (!(try cbor.matchValue(&iter, cbor.extract_cbor(&item)))) return error.InvalidCompletionItem;
         try send_completion_item(to, token, file_path, row, col, item, if (len > 1) true else is_incomplete);
     }
-    send_completion_done(to, token, file_path, row, col);
 }
 
-fn send_completion_done(to: tp.pid_ref, token: u32, file_path: []const u8, row: usize, col: usize) void {
+pub fn send_completion_done(to: tp.pid_ref, token: u32, file_path: []const u8, row: usize, col: usize) void {
     return to.send(.{ "cmd", "add_completion_done", .{ token, file_path, row, col } }) catch |e| {
         std.log.err("send add_completion_done failed: {t}", .{e});
     };
