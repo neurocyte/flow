@@ -6,6 +6,7 @@ const command = @import("command");
 const Buffer = @import("Buffer");
 const Selection = Buffer.Selection;
 const CompletionItemKind = @import("lsp_types").CompletionItemKind;
+const CompletionInsertMode = @import("config").CompletionInsertMode;
 
 const tui = @import("../../tui.zig");
 pub const Type = @import("dropdown.zig").Create(@This());
@@ -360,11 +361,12 @@ const Range = struct { start: Position, end: Position };
 const Position = struct { line: usize, character: usize };
 
 pub fn get_query_selection(editor: *ed.Editor, values: Values) ?Selection {
-    return get_replacement_selection(editor, values.insert, values.replace, null);
+    return get_replacement_selection(editor, tui.config().completion_insert_mode, values.insert, values.replace, null);
 }
 
-fn get_replacement_selection(editor: *ed.Editor, insert_: ?Selection, replace_: ?Selection, query: ?Selection) Selection {
-    const pos = switch (tui.config().completion_insert_mode) {
+fn get_replacement_selection(editor: *ed.Editor, mode: CompletionInsertMode, insert_: ?Selection, replace_: ?Selection, query_: ?Selection) Selection {
+    const query = if (mode == tui.config().completion_insert_mode) query_ else null;
+    const pos = switch (mode) {
         .replace => replace_ orelse insert_,
         .insert => insert_ orelse replace_,
     };
@@ -372,17 +374,27 @@ fn get_replacement_selection(editor: *ed.Editor, insert_: ?Selection, replace_: 
     var sel = if (pos) |p|
         p.from_pos(editor.buf_root() catch return ed.Selection.from_cursor(&editor.get_primary().cursor), editor.metrics)
     else
-        query orelse editor.guest_completion_range();
+        query orelse editor.guest_completion_range(mode);
     sel.normalize();
     const cursor = editor.get_primary().cursor;
-    return switch (tui.config().completion_insert_mode) {
+    return switch (mode) {
         .insert => .{ .begin = sel.begin, .end = cursor },
         .replace => if (!cursor.within(sel)) .{ .begin = sel.begin, .end = cursor } else sel,
     };
 }
 
-fn get_insert_selection(editor: *ed.Editor, values: Values, query: ?Selection) Selection {
-    return get_replacement_selection(editor, values.insert, values.replace, query);
+pub fn get_insert_mode(activate: anytype) CompletionInsertMode {
+    return switch (activate) {
+        .normal => tui.config().completion_insert_mode,
+        .alternate => switch (tui.config().completion_insert_mode) {
+            .insert => .replace,
+            .replace => .insert,
+        },
+    };
+}
+
+pub fn get_insert_selection(editor: *ed.Editor, mode: CompletionInsertMode, values: Values, query: ?Selection) Selection {
+    return get_replacement_selection(editor, mode, values.insert, values.replace, query);
 }
 
 pub fn complete(self: *Type, _: ?*Type.ButtonType) !void {
@@ -392,7 +404,7 @@ pub fn complete(self: *Type, _: ?*Type.ButtonType) !void {
 fn select(list_box: **Type.ListBoxType, button: *Type.ButtonType, _: Type.Pos) void {
     const self = list_box.*.opts.ctx;
     const values = get_values(button.opts.label);
-    const sel = get_insert_selection(self.value.editor, values, self.value.query);
+    const sel = get_insert_selection(self.value.editor, get_insert_mode(self.activate), values, self.value.query);
     const text = if (values.insertText.len > 0)
         values.insertText
     else if (values.textEdit_newText.len > 0)

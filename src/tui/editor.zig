@@ -7018,7 +7018,7 @@ pub const Editor = struct {
         return false;
     }
 
-    pub fn guest_completion_range(self: *Self) Selection {
+    pub fn guest_completion_range(self: *Self, mode: @import("config").CompletionInsertMode) Selection {
         var cursel = self.get_primary().*;
         var sel = Selection.from_cursor(&cursel.cursor);
         if (cursel.cursor.col == 0) return sel;
@@ -7027,7 +7027,7 @@ pub const Editor = struct {
         while (!is_completion_boundary_left(root, &sel.begin, self.metrics, self.get_event_triggers(.insert).items))
             move_cursor_left(root, &sel.begin, self.metrics) catch return sel;
 
-        if (tui.config().completion_insert_mode == .replace)
+        if (mode == .replace)
             while (!is_completion_boundary_at_cursor(root, &sel.end, self.metrics, self.get_event_triggers(.insert).items))
                 move_cursor_right(root, &sel.end, self.metrics) catch return sel;
         return sel;

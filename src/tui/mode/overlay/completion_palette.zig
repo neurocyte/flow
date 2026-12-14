@@ -15,6 +15,8 @@ const Widget = @import("../../Widget.zig");
 const Values = @import("completion_dropdown.zig").Values;
 const get_values = @import("completion_dropdown.zig").get_values;
 const get_query_selection = @import("completion_dropdown.zig").get_query_selection;
+const get_insert_mode = @import("completion_dropdown.zig").get_insert_mode;
+const get_insert_selection = @import("completion_dropdown.zig").get_insert_selection;
 const show_info_panel = @import("completion_dropdown.zig").show_info_panel;
 
 pub const label = "Select completion";
@@ -146,8 +148,11 @@ pub fn complete(palette: *Type, _: ?*Type.ButtonType) !void {
 }
 
 fn select(list_box: **Type.ListBoxType, button: *Type.ButtonType, _: Type.Pos) void {
+    const palette = list_box.*.opts.ctx;
     const values = get_values(button.opts.label);
     const editor = tui.get_active_editor() orelse return;
+    if (palette.activate == .alternate)
+        editor.get_primary().selection = get_insert_selection(editor, get_insert_mode(palette.activate), values, palette.value.query);
     const text = if (values.insertText.len > 0)
         values.insertText
     else if (values.textEdit_newText.len > 0)

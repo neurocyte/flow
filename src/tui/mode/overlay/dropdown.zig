@@ -44,6 +44,7 @@ pub fn Create(options: type) type {
         initial_selected: ?usize = null,
         placement: Placement,
         quick_activate_enabled: bool = true,
+        activate: ActivateMode = .normal,
 
         items: usize = 0,
         view_rows: usize,
@@ -65,6 +66,11 @@ pub fn Create(options: type) type {
         pub const ListBoxType = ListBox.Options(*Self).ListBoxType;
         pub const ButtonType = ListBoxType.ButtonType;
         pub const Pos = Widget.Pos;
+
+        pub const ActivateMode = enum {
+            normal,
+            alternate,
+        };
 
         pub fn create(allocator: std.mem.Allocator) !tui.Mode {
             return create_with_args(allocator, .empty());
@@ -512,6 +518,12 @@ pub fn Create(options: type) type {
                 self.activate_selected();
             }
             pub const palette_menu_activate_meta: Meta = .{ .description = "Select" };
+
+            pub fn palette_menu_activate_alternate(self: *Self, ctx: Ctx) Result {
+                self.activate = .alternate;
+                return palette_menu_activate(self, ctx);
+            }
+            pub const palette_menu_activate_alternate_meta: Meta = .{ .description = "Select (alternate)" };
 
             pub fn palette_menu_cancel(self: *Self, ctx: Ctx) Result {
                 if (@hasDecl(options, "cancel")) try options.cancel(self, ctx);

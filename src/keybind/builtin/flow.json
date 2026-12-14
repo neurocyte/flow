@@ -592,6 +592,7 @@
             ["up", "palette_menu_up"],
             ["down", "palette_menu_down"],
             ["enter", "palette_menu_activate"],
+            ["shift+enter", "palette_menu_activate_alternate"],
             ["tab", "palette_menu_complete"]
         ]
     },
