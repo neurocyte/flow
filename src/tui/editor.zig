@@ -50,6 +50,7 @@ const link_dispatch = @import("link_dispatch.zig");
 const ScrollAnimation = @import("ScrollAnimation.zig");
 
 pub const Cursor = Buffer.Cursor;
+const lsp_types = @import("lsp_types");
 pub const View = Buffer.View;
 pub const Selection = Buffer.Selection;
 
@@ -501,6 +502,7 @@ pub const Editor = struct {
     last_hover_pos: ?HoverPos = null,
 
     completions: CompletionState = .empty,
+    completions_reply: ?command.Reply = null,
     completions_request: CompletionRequest = .{},
     completions_refresh_pending: bool = false,
     code_actions: struct {
@@ -543,11 +545,14 @@ pub const Editor = struct {
 
     const HoverPos = struct { row: usize, col: usize };
 
+    pub const CompletionSource = enum { lsp, external };
+
     const CompletionState = struct {
         data: std.ArrayList(u8) = .empty,
         row: usize = 0,
         col: usize = 0,
         is_complete: bool = true,
+        source: CompletionSource = .lsp,
 
         const empty: @This() = .{};
 
@@ -869,6 +874,7 @@ pub const Editor = struct {
         self.reset_completion_resolve();
         self.clear_code_actions();
         if (self.code_actions.menu) |menu| menu.destroy(self.allocator);
+        self.completion_closed();
         self.completions.deinit(self.allocator);
         self.completions_request.deinit(self.allocator);
         self.changes.deinit(self.allocator);
@@ -7138,6 +7144,7 @@ pub const Editor = struct {
     }
 
     pub fn resolve_completion(self: *Self, item: cbor.Raw, text_edits: cbor.Raw) void {
+        if (self.completions.source != .lsp) return;
         const token: u32 = @max(1, @as(u32, @truncate(std.hash.Wyhash.hash(0, item.bytes))));
         if (self.completion_resolve.token == token) return;
         self.reset_completion_resolve();
@@ -9413,8 +9420,13 @@ pub const Editor = struct {
 
     pub fn add_completion_done(self: *Self, token: u32, ctx: Context) anyerror!bool {
         const request = self.completions_request.finish(token) orelse return false;
+        return self.set_completions(request, ctx);
+    }
+
+    fn set_completions(self: *Self, completions: CompletionState, ctx: Context) anyerror!bool {
+        self.completion_closed();
         self.completions.deinit(self.allocator);
-        self.completions = request;
+        self.completions = completions;
 
         if (command.log_execute) {
             var iter: []const u8 = self.completions.data.items;
@@ -9435,6 +9447,87 @@ pub const Editor = struct {
             try self.completion(.empty_from(ctx));
         }
         return open_completions;
+    }
+
+    pub fn completion_accepted(self: *Self, item: cbor.Raw, label: []const u8) void {
+        const reply = self.completions_reply orelse return;
+        var index: usize = undefined;
+        if (!(cbor.match(item.bytes, cbor.extract(&index)) catch false)) return self.completion_closed();
+        self.completions_reply = null;
+        _ = reply.send(.{ "completion", "accepted", index, label });
+        _ = reply.send("ok");
+    }
+
+    pub fn completion_closed(self: *Self) void {
+        const reply = self.completions_reply orelse return;
+        self.completions_reply = null;
+        _ = reply.send(.{ "completion", "cancelled" });
+        _ = reply.send("ok");
+    }
+
+    pub fn show_completions(self: *Self, ctx: Context) Result {
+        var items: []const u8 = undefined;
+        var style: []const u8 = "";
+        if (!(try ctx.args.match(.{tp.extract_cbor(&items)}) or
+            try ctx.args.match(.{ tp.extract_cbor(&items), tp.extract(&style) })))
+            return error.InvalidShowCompletionsArgument;
+        return self.show_external_completions(items, try completion_style(style), ctx);
+    }
+    pub const show_completions_meta: Meta = .{ .arguments = &.{ .array, .string } };
+
+    pub fn show_completions_from_buffer(self: *Self, ctx: Context) Result {
+        var file_path: []const u8 = undefined;
+        var style: []const u8 = "";
+        if (!(try ctx.args.match(.{tp.extract(&file_path)}) or
+            try ctx.args.match(.{ tp.extract(&file_path), tp.extract(&style) })))
+            return error.InvalidShowCompletionsFromBufferArgument;
+        var file_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const buffer = self.buffer_manager.get_buffer_for_file(file_path) orelse
+            self.buffer_manager.get_buffer_for_file(project_manager.normalize_file_path(file_path, &file_path_buf)) orelse
+            return error.BufferNotFound;
+        const items = try cbor.fromJsonAlloc(self.allocator, buffer.store_to_string_cached(buffer.root, .lf));
+        defer self.allocator.free(items);
+        return self.show_external_completions(items, try completion_style(style), ctx);
+    }
+    pub const show_completions_from_buffer_meta: Meta = .{ .arguments = &.{ .string, .string } };
+
+    fn completion_style(name: []const u8) error{InvalidCompletionStyle}!?@import("config").CompletionStyle {
+        if (name.len == 0) return null;
+        return std.meta.stringToEnum(@import("config").CompletionStyle, name) orelse error.InvalidCompletionStyle;
+    }
+
+    fn show_external_completions(self: *Self, items: []const u8, style: ?@import("config").CompletionStyle, ctx: Context) Result {
+        const cursor = self.get_primary().cursor;
+        var completions: CompletionState = .{ .row = cursor.row, .col = cursor.col, .source = .external };
+        errdefer completions.deinit(self.allocator);
+        try write_external_completions(self.allocator, &completions.data, items, self.file_path orelse "", cursor);
+
+        self.completions_request.deinit(self.allocator);
+        self.completions_refresh_pending = false;
+        const shown = completions.data.items.len > 0;
+        const open_overlay = try self.set_completions(completions, ctx);
+        if (ctx.reply) |reply| if (shown) {
+            self.completions_reply = reply;
+            ctx.set_async_response();
+        } else {
+            _ = reply.send(.{ "completion", "cancelled" });
+        };
+        if (open_overlay) try @import("mainview.zig").open_completions(style, ctx);
+    }
+
+    fn write_external_completions(allocator: std.mem.Allocator, data: *std.ArrayList(u8), items: []const u8, file_path: []const u8, cursor: Cursor) !void {
+        var writer: std.Io.Writer.Allocating = .fromArrayList(allocator, data);
+        defer data.* = writer.toArrayList();
+        var iter = items;
+        const count = cbor.decodeArrayHeader(&iter) catch return error.InvalidShowCompletionsArgument;
+        for (0..count) |index| {
+            var item: []const u8 = undefined;
+            if (!try cbor.matchValue(&iter, cbor.extract_cbor(&item))) return error.InvalidShowCompletionsArgument;
+            var index_buf: [9]u8 = undefined;
+            var sort_text_buf: [20]u8 = undefined;
+            const sort_text = std.fmt.bufPrint(&sort_text_buf, "{d:0>10}", .{index}) catch unreachable;
+            try lsp_types.write_completion_item(&writer.writer, 0, file_path, cursor.row, cursor.col, false, item, .{ .bytes = cbor.fmt(&index_buf, index) }, sort_text);
+        }
     }
 
     pub fn select(self: *Self, ctx: Context) Result {

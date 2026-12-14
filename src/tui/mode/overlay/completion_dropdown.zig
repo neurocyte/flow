@@ -102,6 +102,7 @@ pub fn load_entries(self: *Type) !usize {
 }
 
 pub fn deinit(self: *Type) void {
+    self.value.editor.completion_closed();
     self.value.editor.cursor_focus_override = false;
     self.allocator.free(self.value.data);
     if (self.value.last_query) |p| self.allocator.free(p);
@@ -164,8 +165,10 @@ fn maybe_update_query(self: *Type, cursor: Buffer.Cursor) error{OutOfMemory}!voi
             try update_query_text(self, cursor);
     } else try update_query_text(self, cursor);
 
-    if (self.match_count == 0)
-        tp.self_pid().send(.{ "cmd", "completion" }) catch |e| self.logger.err(module_name, e);
+    if (self.match_count == 0) switch (self.value.editor.completions.source) {
+        .lsp => tp.self_pid().send(.{ "cmd", "completion" }) catch |e| self.logger.err(module_name, e),
+        .external => tp.self_pid().send(.{ "cmd", "palette_menu_cancel" }) catch |e| self.logger.err(module_name, e),
+    };
 }
 
 fn update_query_text(self: *Type, cursor: ed.Cursor) error{OutOfMemory}!void {
@@ -414,6 +417,7 @@ fn select(list_box: **Type.ListBoxType, button: *Type.ButtonType, _: Type.Pos) v
         values.label;
     const ctx: command.Context = .empty();
     self.value.editor.insert_completion(sel, text, values.insertTextFormat, values.additionalTextEdits, values.item, ctx.now) catch |e| list_box.*.opts.ctx.logger.err(module_name, e);
+    self.value.editor.completion_accepted(values.item, values.label);
     const mv = tui.mainview() orelse return;
     mv.cancel_info_content() catch {};
     tp.self_pid().send(.{ "cmd", "exit_overlay_mode" }) catch |e| self.logger.err(module_name, e);
@@ -525,7 +529,7 @@ const cmds = struct {
     const Result = command.Result;
 
     pub fn update_completion(self: *Type, _: Ctx) Result {
-        if (tui.config().completion_trigger == .automatic and self.value.editor.get_last_trigger_char() == null)
+        if (self.value.editor.completions.source == .lsp and tui.config().completion_trigger == .automatic and self.value.editor.get_last_trigger_char() == null)
             return tp.self_pid().send(.{ "cmd", "palette_menu_cancel" }) catch |e| self.logger.err(module_name, e);
 
         clear_entries(self);

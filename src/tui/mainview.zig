@@ -3314,14 +3314,10 @@ const cmds = struct {
         })) return error.InvalidAddDiagnosticArgument;
         const editor = self.get_editor_for_completion(token) orelse return;
         if (self.get_active_editor() != editor) return editor.drop_completion(token);
-        if (try editor.add_completion_done(token, .empty_from(ctx))) {
-            switch (tui.config().completion_style) {
-                .palette => try tui.open_overlay(@import("mode/overlay/completion_palette.zig").Type, .empty_from(ctx)),
-                .dropdown => try tui.open_overlay(@import("mode/overlay/completion_dropdown.zig").Type, .empty_from(ctx)),
-            }
-            tui.need_render(@src());
-        }
+        if (try editor.add_completion_done(token, .empty_from(ctx)))
+            try open_completions(null, ctx);
     }
+
     pub const add_completion_done_meta: Meta = .{
         .arguments = &.{
             .integer, // token
@@ -4258,6 +4254,14 @@ pub fn get_editor_for_file(self: *Self, file_path: []const u8) ?*ed.Editor {
                 return &p.editor;
     }
     return null;
+}
+
+pub fn open_completions(style: ?@import("config").CompletionStyle, ctx: command.Context) !void {
+    switch (style orelse tui.config().completion_style) {
+        .palette => try tui.open_overlay(@import("mode/overlay/completion_palette.zig").Type, .empty_from(ctx)),
+        .dropdown => try tui.open_overlay(@import("mode/overlay/completion_dropdown.zig").Type, .empty_from(ctx)),
+    }
+    tui.need_render(@src());
 }
 
 pub fn get_editor_for_completion(self: *Self, token: u32) ?*ed.Editor {

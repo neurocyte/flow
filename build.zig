@@ -514,10 +514,6 @@ pub fn build_exe(
         .root_source_file = b.path("src/snippet.zig"),
     });
 
-    const lsp_types_mod = b.createModule(.{
-        .root_source_file = b.path("src/lsp_types.zig"),
-    });
-
     const TypedInt_mod = b.createModule(.{
         .root_source_file = b.path("src/TypedInt.zig"),
         .imports = &.{
@@ -541,6 +537,14 @@ pub fn build_exe(
         .imports = &.{
             .{ .name = "cbor", .module = cbor_mod },
             .{ .name = "dizzy", .module = dizzy_dep.module("dizzy") },
+        },
+    });
+
+    const lsp_types_mod = b.createModule(.{
+        .root_source_file = b.path("src/lsp_types.zig"),
+        .imports = &.{
+            .{ .name = "cbor", .module = cbor_mod },
+            .{ .name = "EditSet", .module = EditSet_mod },
         },
     });
 
@@ -1612,6 +1616,7 @@ pub fn build_exe(
             .{ .name = "FileStore", .module = FileStore_mod },
             .{ .name = "EditorConfig", .module = EditorConfig_mod },
             .{ .name = "EditSet", .module = EditSet_mod },
+            .{ .name = "lsp_types", .module = lsp_types_mod },
             .{ .name = "gitignore", .module = gitignore_mod },
         },
     });
