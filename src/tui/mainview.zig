@@ -3072,8 +3072,10 @@ const cmds = struct {
         var row: usize = undefined;
         var col: usize = undefined;
         var is_incomplete: bool = undefined;
+        var token: u32 = undefined;
 
         if (!try ctx.args.match(.{
+            tp.extract(&token),
             tp.extract(&file_path),
             tp.extract(&row),
             tp.extract(&col),
@@ -3083,10 +3085,11 @@ const cmds = struct {
         var file_path_buf: [std.fs.max_path_bytes]u8 = undefined;
         file_path = project_manager.normalize_file_path(file_path, &file_path_buf);
         if (self.get_editor_for_file(file_path)) |editor|
-            try editor.add_completion(row, col, is_incomplete, ctx.args);
+            try editor.add_completion(token, row, col, is_incomplete, ctx.args);
     }
     pub const add_completion_meta: Meta = .{
         .arguments = &.{
+            .integer, // token
             .string, // file_path
             .integer, // row
             .integer, // col
@@ -3099,16 +3102,13 @@ const cmds = struct {
             .string, // documentation
             .string, // documentation_kind
             .string, // sortText
+            .string, // insertText
             .integer, // insertTextFormat
             .string, // textEdit_newText
-            .integer, // insert.begin.row
-            .integer, // insert.begin.col
-            .integer, // insert.end.row
-            .integer, // insert.end.col
-            .integer, // replace.begin.row
-            .integer, // replace.begin.col
-            .integer, // replace.end.row
-            .integer, // replace.end.col
+            .any, // insert range or null
+            .any, // replace range or null
+            .array, // additionalTextEdits
+            .any, // item
         },
     };
 
@@ -3312,8 +3312,10 @@ const cmds = struct {
         var file_path: []const u8 = undefined;
         var row: usize = undefined;
         var col: usize = undefined;
+        var token: u32 = undefined;
 
         if (!try ctx.args.match(.{
+            tp.extract(&token),
             tp.extract(&file_path),
             tp.extract(&row),
             tp.extract(&col),
@@ -3321,7 +3323,7 @@ const cmds = struct {
         var file_path_buf: [std.fs.max_path_bytes]u8 = undefined;
         file_path = project_manager.normalize_file_path(file_path, &file_path_buf);
         if (self.get_active_editor()) |editor| if (std.mem.eql(u8, file_path, editor.file_path orelse "")) {
-            const open_completions = try editor.add_completion_done(.empty_from(ctx));
+            const open_completions = try editor.add_completion_done(token, .empty_from(ctx));
             if (open_completions) {
                 switch (tui.config().completion_style) {
                     .palette => try tui.open_overlay(@import("mode/overlay/completion_palette.zig").Type, .empty_from(ctx)),
@@ -3333,6 +3335,7 @@ const cmds = struct {
     }
     pub const add_completion_done_meta: Meta = .{
         .arguments = &.{
+            .integer, // token
             .string, // file_path
             .integer, // row
             .integer, // col

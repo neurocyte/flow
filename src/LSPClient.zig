@@ -1221,12 +1221,13 @@ pub const CompletionError = error{
     InvalidTargetURI,
 } || CompletionListError || CompletionItemError || TextEditError || cbor.Error;
 
-pub fn completion(self: *Self, from: tp.pid_ref, source_location: *const SourceLocation) LspError!void {
+pub fn completion(self: *Self, from: tp.pid_ref, source_location: *const SourceLocation, token: u32) LspError!void {
     const uri = try make_URI(self.allocator, self.project_name, source_location.src.path);
     defer self.allocator.free(uri);
 
     const handler: struct {
         from: tp.pid,
+        token: u32,
         file_path: []const u8,
         row: usize,
         col: usize,
@@ -1239,17 +1240,18 @@ pub fn completion(self: *Self, from: tp.pid_ref, source_location: *const SourceL
         pub fn receive(self_: @This(), response: tp.message) (CompletionError || cbor.Error)!void {
             var result: []const u8 = undefined;
             if (try cbor.match(response.buf, .{ "child", tp.string, "result", tp.null_ })) {
-                send_completion_done(self_.from.ref(), self_.file_path, self_.row, self_.col);
+                send_completion_done(self_.from.ref(), self_.token, self_.file_path, self_.row, self_.col);
             } else if (try cbor.match(response.buf, .{ "child", tp.string, "result", tp.array })) {
                 if (try cbor.match(response.buf, .{ tp.any, tp.any, tp.any, tp.extract_cbor(&result) }))
-                    try send_completion_items(self_.from.ref(), self_.file_path, self_.row, self_.col, result, false);
+                    try send_completion_items(self_.from.ref(), self_.token, self_.file_path, self_.row, self_.col, result, false);
             } else if (try cbor.match(response.buf, .{ "child", tp.string, "result", tp.map })) {
                 if (try cbor.match(response.buf, .{ tp.any, tp.any, tp.any, tp.extract_cbor(&result) }))
-                    try send_completion_list(self_.from.ref(), self_.file_path, self_.row, self_.col, result);
+                    try send_completion_list(self_.from.ref(), self_.token, self_.file_path, self_.row, self_.col, result);
             }
         }
     } = .{
         .from = from.clone(),
+        .token = token,
         .file_path = try std.heap.c_allocator.dupe(u8, source_location.src.path),
         .row = source_location.src.line,
         .col = source_location.src.column,
@@ -1265,7 +1267,7 @@ pub const CompletionListError = error{
     InvalidCompletionListField,
     InvalidCompletionListFieldName,
 } || CompletionItemError || TextEditError || cbor.Error;
-fn send_completion_list(to: tp.pid_ref, file_path: []const u8, row: usize, col: usize, result: []const u8) (CompletionListError || cbor.Error)!void {
+fn send_completion_list(to: tp.pid_ref, token: u32, file_path: []const u8, row: usize, col: usize, result: []const u8) (CompletionListError || cbor.Error)!void {
     var iter = result;
     var len = cbor.decodeMapHeader(&iter) catch return;
     var items: []const u8 = "";
@@ -1282,9 +1284,9 @@ fn send_completion_list(to: tp.pid_ref, file_path: []const u8, row: usize, col: 
         }
     }
     return if (items.len > 0)
-        send_completion_items(to, file_path, row, col, items, is_incomplete)
+        send_completion_items(to, token, file_path, row, col, items, is_incomplete)
     else
-        send_completion_done(to, file_path, row, col);
+        send_completion_done(to, token, file_path, row, col);
 }
 
 pub const CompletionItemError = error{
@@ -1292,19 +1294,19 @@ pub const CompletionItemError = error{
     InvalidCompletionItemField,
     InvalidCompletionItemFieldName,
 } || TextEditError || cbor.Error || std.Io.Writer.Error;
-fn send_completion_items(to: tp.pid_ref, file_path: []const u8, row: usize, col: usize, items: []const u8, is_incomplete: bool) (CompletionItemError || cbor.Error)!void {
+fn send_completion_items(to: tp.pid_ref, token: u32, file_path: []const u8, row: usize, col: usize, items: []const u8, is_incomplete: bool) (CompletionItemError || cbor.Error)!void {
     var iter = items;
     var len = cbor.decodeArrayHeader(&iter) catch return;
     var item: []const u8 = "";
     while (len > 0) : (len -= 1) {
         if (!(try cbor.matchValue(&iter, cbor.extract_cbor(&item)))) return error.InvalidCompletionItem;
-        try send_completion_item(to, file_path, row, col, item, if (len > 1) true else is_incomplete);
+        try send_completion_item(to, token, file_path, row, col, item, if (len > 1) true else is_incomplete);
     }
-    send_completion_done(to, file_path, row, col);
+    send_completion_done(to, token, file_path, row, col);
 }
 
-fn send_completion_done(to: tp.pid_ref, file_path: []const u8, row: usize, col: usize) void {
-    return to.send(.{ "cmd", "add_completion_done", .{ file_path, row, col } }) catch |e| {
+fn send_completion_done(to: tp.pid_ref, token: u32, file_path: []const u8, row: usize, col: usize) void {
+    return to.send(.{ "cmd", "add_completion_done", .{ token, file_path, row, col } }) catch |e| {
         std.log.err("send add_completion_done failed: {t}", .{e});
     };
 }
@@ -1314,7 +1316,7 @@ fn invalid_completion_item_field(field: []const u8) error{InvalidCompletionItemF
     return error.InvalidCompletionItemField;
 }
 
-fn send_completion_item(to: tp.pid_ref, file_path: []const u8, row: usize, col: usize, item: []const u8, is_incomplete: bool) CompletionItemError!void {
+fn send_completion_item(to: tp.pid_ref, token: u32, file_path: []const u8, row: usize, col: usize, item: []const u8, is_incomplete: bool) CompletionItemError!void {
     var label: []const u8 = "";
     var label_detail: []const u8 = "";
     var label_description: []const u8 = "";
@@ -1397,6 +1399,7 @@ fn send_completion_item(to: tp.pid_ref, file_path: []const u8, row: usize, col: 
     return to.send(.{
         "cmd", "add_completion",
         .{
+            token,
             file_path,
             row,
             col,

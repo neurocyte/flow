@@ -1244,9 +1244,9 @@ pub fn highlight_references(self: *Self, from: tp.pid_ref, source_location: *con
 }
 
 pub const CompletionError = LSPClient.CompletionError;
-pub fn completion(self: *Self, from: tp.pid_ref, source_location: *const SourceLocation) StartLspError!void {
+pub fn completion(self: *Self, from: tp.pid_ref, source_location: *const SourceLocation, token: u32) StartLspError!void {
     const client = try self.get_lsp_client_for_file(source_location.src.path);
-    return client.completion(from, source_location);
+    return client.completion(from, source_location, token);
 }
 
 pub fn completion_resolve(self: *Self, from: tp.pid_ref, file_path: []const u8, token: u32, item: []const u8) StartLspError!void {

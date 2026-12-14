@@ -501,7 +501,7 @@ pub const Editor = struct {
     last_hover_pos: ?HoverPos = null,
 
     completions: CompletionState = .empty,
-    completions_request: ?CompletionState = .done,
+    completions_request: CompletionRequest = .{},
     completions_refresh_pending: bool = false,
     code_actions: struct {
         token: u32 = 0,
@@ -550,18 +550,42 @@ pub const Editor = struct {
         is_complete: bool = true,
 
         const empty: @This() = .{};
-        const done: ?@This() = null;
 
-        fn pending(row: usize, col: usize) @This() {
-            return .{
-                .row = row,
-                .col = col,
-            };
-        }
-
-        fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+        pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
             self.data.deinit(allocator);
             self.* = .empty;
+        }
+    };
+
+    const CompletionRequest = struct {
+        pending: ?struct { token: u32, state: CompletionState } = null,
+        last_token: u32 = 0,
+
+        pub fn is_pending(self: *const @This()) ?CompletionState {
+            return if (self.pending) |p| p.state else null;
+        }
+
+        pub fn start(self: *@This(), row: usize, col: usize) u32 {
+            self.last_token +%= 1;
+            if (self.last_token == 0) self.last_token = 1;
+            self.pending = .{ .token = self.last_token, .state = .{ .row = row, .col = col } };
+            return self.last_token;
+        }
+
+        pub fn get(self: *@This(), token: u32) ?*CompletionState {
+            const p = if (self.pending) |*p| p else return null;
+            return if (p.token == token) &p.state else null;
+        }
+
+        pub fn finish(self: *@This(), token: u32) ?CompletionState {
+            const state = (self.get(token) orelse return null).*;
+            self.pending = null;
+            return state;
+        }
+
+        pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+            if (self.pending) |*p| p.state.deinit(allocator);
+            self.pending = null;
         }
     };
 
@@ -837,7 +861,7 @@ pub const Editor = struct {
         self.clear_code_actions();
         if (self.code_actions.menu) |menu| menu.destroy(self.allocator);
         self.completions.deinit(self.allocator);
-        if (self.completions_request) |*p| p.deinit(self.allocator);
+        self.completions_request.deinit(self.allocator);
         self.changes.deinit(self.allocator);
         self.word_changes.deinit(self.allocator);
         self.word_deletions.deinit(self.allocator);
@@ -8641,15 +8665,19 @@ pub const Editor = struct {
     const PmFunc = fn (source_location: project_manager.SourceLocation) project_manager.Error!void;
 
     fn pm_with_primary_cursor_pos(self: *Self, func: PmFunc) Result {
-        const file_path = self.file_path orelse return;
+        return func(try self.primary_cursor_source_location() orelse return);
+    }
+
+    fn primary_cursor_source_location(self: *Self) !?project_manager.SourceLocation {
+        const file_path = self.file_path orelse return null;
         const primary = self.get_primary();
-        const root = self.buf_root() catch return;
+        const root = self.buf_root() catch return null;
         const col = try root.get_line_width_to_pos(primary.cursor.row, primary.cursor.col, self.metrics);
-        return func(.{ .src = .{
+        return .{ .src = .{
             .path = file_path,
             .line = primary.cursor.row,
             .column = col,
-        } });
+        } };
     }
 
     fn pm_with_primary_cursor_pos_alt(self: *Self, func: PmFunc) Result {
@@ -8702,16 +8730,19 @@ pub const Editor = struct {
     pub fn completion(self: *Self, ctx: Context) Result {
         const mv = tui.mainview() orelse return;
         const cursor = self.get_primary().cursor;
-        if (self.completions_request) |request| {
+        if (self.completions_request.is_pending()) |request| {
             if (request.row != cursor.row or request.col != cursor.col)
                 self.completions_refresh_pending = true;
             return;
-        } else {
-            self.completions_request = .pending(cursor.row, cursor.col);
         }
+        const source_location = try self.primary_cursor_source_location() orelse return;
+        const token = self.completions_request.start(cursor.row, cursor.col);
         if (tui.config().completion_info_mode == .panel) if (!mv.is_any_panel_view_showing())
             self.clamp_offset(mv.get_panel_height(), ctx.now);
-        return self.pm_with_primary_cursor_pos(project_manager.completion);
+        project_manager.completion(source_location, token) catch |e| {
+            self.completions_request.deinit(self.allocator);
+            return e;
+        };
     }
     pub const completion_meta: Meta = .{ .description = "Language: Show completions at cursor" };
 
@@ -9353,18 +9384,18 @@ pub const Editor = struct {
     }
     pub const run_trigger_meta: Meta = .{ .arguments = &.{ .integer, .string } };
 
-    pub fn add_completion(self: *Self, row: usize, col: usize, is_incomplete: bool, msg: tp.message) Result {
-        const request = if (self.completions_request) |*p| p else return;
+    pub fn add_completion(self: *Self, token: u32, row: usize, col: usize, is_incomplete: bool, msg: tp.message) Result {
+        const request = self.completions_request.get(token) orelse return;
         request.row = row;
         request.col = col;
         try request.data.appendSlice(self.allocator, msg.buf);
         request.is_complete = is_incomplete;
     }
 
-    pub fn add_completion_done(self: *Self, ctx: Context) anyerror!bool {
+    pub fn add_completion_done(self: *Self, token: u32, ctx: Context) anyerror!bool {
+        const request = self.completions_request.finish(token) orelse return false;
         self.completions.deinit(self.allocator);
-        self.completions = if (self.completions_request) |*request| request.* else .empty;
-        self.completions_request = .done;
+        self.completions = request;
 
         if (command.log_execute) {
             var iter: []const u8 = self.completions.data.items;
@@ -9859,6 +9890,7 @@ pub const Editor = struct {
     // exports for unittests
     pub const test_internal = struct {
         pub const compute_jump_labels = private.compute_jump_labels;
+        pub const CompletionRequest = private.CompletionRequest;
 
         pub const CurSelsInserter = struct {
             cursels: []?CurSel,

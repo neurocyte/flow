@@ -302,6 +302,7 @@ pub fn get_values(item_cbor: []const u8) Values {
     var additionalTextEdits: []const u8 = &.{};
     var item: []const u8 = &.{};
     _ = cbor.match(item_cbor, .{
+        cbor.any, // token
         cbor.any, // file_path
         cbor.any, // row
         cbor.any, // col
