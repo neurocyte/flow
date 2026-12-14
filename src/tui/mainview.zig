@@ -3068,23 +3068,20 @@ const cmds = struct {
     pub const add_diagnostic_meta: Meta = .{ .arguments = &.{ .string, .string, .string, .string, .integer, .integer, .integer, .integer, .integer, .string, .array, .string } };
 
     pub fn add_completion(self: *Self, ctx: Ctx) Result {
-        var file_path: []const u8 = undefined;
+        var token: u32 = undefined;
         var row: usize = undefined;
         var col: usize = undefined;
         var is_incomplete: bool = undefined;
-        var token: u32 = undefined;
 
         if (!try ctx.args.match(.{
             tp.extract(&token),
-            tp.extract(&file_path),
+            tp.string, // file_path
             tp.extract(&row),
             tp.extract(&col),
             tp.extract(&is_incomplete),
             tp.more,
         })) return error.InvalidAddDiagnosticArgument;
-        var file_path_buf: [std.fs.max_path_bytes]u8 = undefined;
-        file_path = project_manager.normalize_file_path(file_path, &file_path_buf);
-        if (self.get_editor_for_file(file_path)) |editor|
+        if (self.get_editor_for_completion(token)) |editor|
             try editor.add_completion(token, row, col, is_incomplete, ctx.args);
     }
     pub const add_completion_meta: Meta = .{
@@ -3309,20 +3306,13 @@ const cmds = struct {
     };
 
     pub fn add_completion_done(self: *Self, ctx: Ctx) Result {
-        var file_path: []const u8 = undefined;
-        var row: usize = undefined;
-        var col: usize = undefined;
         var token: u32 = undefined;
 
         if (!try ctx.args.match(.{
             tp.extract(&token),
-            tp.extract(&file_path),
-            tp.extract(&row),
-            tp.extract(&col),
+            tp.more,
         })) return error.InvalidAddDiagnosticArgument;
-        var file_path_buf: [std.fs.max_path_bytes]u8 = undefined;
-        file_path = project_manager.normalize_file_path(file_path, &file_path_buf);
-        const editor = self.get_editor_for_file(file_path) orelse return;
+        const editor = self.get_editor_for_completion(token) orelse return;
         if (self.get_active_editor() != editor) return editor.drop_completion(token);
         if (try editor.add_completion_done(token, .empty_from(ctx))) {
             switch (tui.config().completion_style) {
@@ -4265,6 +4255,16 @@ pub fn get_editor_for_file(self: *Self, file_path: []const u8) ?*ed.Editor {
         const editor = view.widget.get("editor") orelse continue;
         if (editor.dynamic_cast(ed.EditorWidget)) |p|
             if (std.mem.eql(u8, p.editor.file_path orelse continue, file_path))
+                return &p.editor;
+    }
+    return null;
+}
+
+pub fn get_editor_for_completion(self: *Self, token: u32) ?*ed.Editor {
+    for (self.views.widgets.items) |*view| {
+        const editor = view.widget.get("editor") orelse continue;
+        if (editor.dynamic_cast(ed.EditorWidget)) |p|
+            if (p.editor.owns_completion(token))
                 return &p.editor;
     }
     return null;

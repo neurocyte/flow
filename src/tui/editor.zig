@@ -581,6 +581,11 @@ pub const Editor = struct {
             return if (p.token == token) &p.state else null;
         }
 
+        pub fn owns(self: *const @This(), token: u32) bool {
+            const p = if (self.pending) |*p| p else return false;
+            return p.token == token;
+        }
+
         pub fn finish(self: *@This(), token: u32) ?CompletionState {
             const state = (self.get(token) orelse return null).*;
             self.pending = null;
@@ -9395,6 +9400,10 @@ pub const Editor = struct {
         request.col = col;
         try request.data.appendSlice(self.allocator, msg.buf);
         request.is_complete = is_incomplete;
+    }
+
+    pub fn owns_completion(self: *const Self, token: u32) bool {
+        return self.completions_request.owns(token);
     }
 
     pub fn drop_completion(self: *Self, token: u32) void {
