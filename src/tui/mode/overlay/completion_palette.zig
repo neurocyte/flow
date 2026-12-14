@@ -170,7 +170,10 @@ pub fn updated(palette: *Type, button_: ?*Type.ButtonType) !void {
     const button = button_ orelse return cancel(palette, .empty());
     const values = get_values(button.opts.label);
     const editor = tui.get_active_editor() orelse return error.NotFound;
-    editor.get_primary().selection = get_query_selection(editor, values);
+    editor.get_primary().selection = switch (palette.preview) {
+        .normal => get_query_selection(editor, values),
+        .alternate => get_insert_selection(editor, get_insert_mode(palette.preview), values, palette.value.query),
+    };
     editor.resolve_completion(values.item, values.additionalTextEdits);
 
     const mv = tui.mainview() orelse return;

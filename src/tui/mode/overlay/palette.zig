@@ -62,6 +62,7 @@ pub fn Create(options: type) type {
         placement: Placement,
         quick_activate_enabled: bool = true,
         activate: ActivateMode = .normal,
+        preview: ActivateMode = .normal,
 
         items: usize = 0,
         view_rows: usize,
@@ -936,6 +937,16 @@ pub fn Create(options: type) type {
                 return palette_menu_activate(self, ctx);
             }
             pub const palette_menu_activate_alternate_meta: Meta = .{ .description = "Select (alternate)" };
+
+            pub fn palette_menu_preview_alternate(self: *Self, ctx: Ctx) Result {
+                var mode: ActivateMode = .alternate;
+                _ = try ctx.args.match(.{tp.extract(&mode)});
+                if (self.preview == mode) return;
+                self.preview = mode;
+                if (@hasDecl(options, "updated")) options.updated(self, self.list_box.get_selected()) catch {};
+                tui.need_render(@src());
+            }
+            pub const palette_menu_preview_alternate_meta: Meta = .{ .arguments = &.{.string} };
 
             pub fn palette_menu_insert(self: *Self, _: Ctx) Result {
                 const activate = self.activate;
