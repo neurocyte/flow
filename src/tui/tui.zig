@@ -4251,18 +4251,22 @@ pub fn get_buffer_state_indicator(buffer: *const @import("Buffer")) []const u8 {
     };
 }
 
-pub fn render_file_icon(self: *renderer.Plane, icon: []const u8, color: u24) usize {
+pub fn render_file_icon_color(self: *renderer.Plane, icon: []const u8, color: Widget.Theme.Color) usize {
     if (!config().show_fileicons) return 0;
     var cell = self.cell_init();
     _ = self.at_cursor_cell(&cell) catch return;
-    if (!(color == 0xFFFFFF or color == 0x000000 or color == 0x000001)) {
-        cell.set_fg_rgb(@intCast(color)) catch {};
+    if (!(color.color == 0xFFFFFF or color.color == 0x000000 or color.color == 0x000001)) {
+        cell.set_style_fg(.{ .fg = color });
     }
     _ = self.cell_load(&cell, icon) catch {};
     _ = self.putc(&cell) catch {};
     self.cursor_move_rel(0, 1) catch {};
     _ = self.print(" ", .{}) catch {};
     return 3;
+}
+
+pub fn render_file_icon(self: *renderer.Plane, icon: []const u8, color: u24) usize {
+    return render_file_icon_color(self, icon, .{ .color = color });
 }
 
 pub fn render_match_cell(self: *renderer.Plane, y: usize, x: usize, theme_: *const Widget.Theme) !void {
@@ -4341,12 +4345,12 @@ pub fn render_file_item_cbor(self: *renderer.Plane, file_item_cbor: cbor.Raw, ac
     return render_file_item(self, file_path_, icon, color, indicator, matches_cbor, active, selected, hover, theme_);
 }
 
-pub fn render_symbol(
+pub fn render_symbol_color(
     self: *renderer.Plane,
     indent: u8,
     symbol: []const u8,
     icon: []const u8,
-    color: u24,
+    color: Widget.Theme.Color,
     detail: []const u8,
     description: []const u8,
     matches_cbor: cbor.Raw,
@@ -4376,7 +4380,7 @@ pub fn render_symbol(
     self.set_style(style_description);
     render_pointer(self, selected);
 
-    const icon_width = render_file_icon(self, icon, color);
+    const icon_width = render_file_icon_color(self, icon, color);
 
     self.set_style(style_symbol);
 
@@ -4409,6 +4413,46 @@ pub fn render_symbol(
         } else break;
     }
     return false;
+}
+
+pub fn render_symbol(
+    self: *renderer.Plane,
+    indent: u8,
+    symbol: []const u8,
+    icon: []const u8,
+    color: u24,
+    detail: []const u8,
+    description: []const u8,
+    matches_cbor: cbor.Raw,
+    active: bool,
+    selected: bool,
+    hover: bool,
+    theme_: *const Widget.Theme,
+    detail_suffix: []const u8,
+    description_suffix: []const u8,
+    detail_prefix: []const u8,
+    tag: []const u8,
+    tag_cols: usize,
+) bool {
+    return render_symbol_color(
+        self,
+        indent,
+        symbol,
+        icon,
+        .{ .color = color },
+        detail,
+        description,
+        matches_cbor,
+        active,
+        selected,
+        hover,
+        theme_,
+        detail_suffix,
+        description_suffix,
+        detail_prefix,
+        tag,
+        tag_cols,
+    );
 }
 
 fn get_or_create_theme_file(self: *Self, allocator: std.mem.Allocator, buffer: []u8) ![]const u8 {

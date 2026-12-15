@@ -217,7 +217,7 @@ pub fn on_render_list_box(self: *Type, button: *Type.ButtonType, theme: *const W
 
     const values = get_values(item_cbor);
     const icon_: []const u8 = values.kind.icon();
-    const color: u24 = 0x0;
+    const color: Widget.Theme.Color = .{ .color = 0x0 };
 
     if (self.value.editor.get_primary_scr()) |cursor|
         self.value.editor.plane.cursor_enable(@intCast(cursor.row), @intCast(cursor.col), tui.get_cursor_shape());
@@ -230,7 +230,7 @@ pub fn on_render_list_box(self: *Type, button: *Type.ButtonType, theme: *const W
     var description_lines = std.mem.splitScalar(u8, values.label_description, '\n');
     const desc = clip_hint(description_lines.first(), description_limit, hint_cols -| detail.cols() -| 2);
 
-    const more = tui.render_symbol(
+    const more = tui.render_symbol_color(
         &button.plane,
         0,
         values.label,
@@ -390,9 +390,8 @@ pub fn update_pending_header(self: anytype, editor: *ed.Editor, first: usize) er
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(self.allocator);
     if (editor.completions_request.is_pending()) |state| for (state.buckets.items) |b| if (!b.done) {
-        if (text.items.len == 0) try text.appendSlice(self.allocator, "… ");
+        if (text.items.len > 0) try text.appendSlice(self.allocator, "\u{00A0}");
         try text.appendSlice(self.allocator, b.source.tag());
-        try text.appendSlice(self.allocator, "\u{00A0}");
     };
     const header = if (self.list_box.header_count > first)
         self.list_box.list.widgets.items[first].widget.dynamic_cast(PendingButton)
@@ -420,13 +419,26 @@ fn on_layout_pending(_: *void, _: *PendingButton) Widget.Layout {
 }
 
 fn on_render_pending(_: *void, button: *PendingButton, theme: *const Widget.Theme) bool {
-    const plane = &button.plane;
-    plane.set_base_style(theme.editor_widget);
-    plane.erase();
-    plane.home();
-    plane.set_style(.{ .bg = theme.editor_widget.bg, .fg = theme.input_placeholder.fg, .fs = theme.input_placeholder.fs });
-    _ = plane.print_aligned_right(0, "{s}", .{button.opts.label}) catch {};
-    return false;
+    const tags = button.opts.label;
+    return tui.render_symbol_color(
+        &button.plane,
+        0,
+        "",
+        "",
+        theme.input_placeholder.fg orelse .{ .color = 0x0 },
+        "loading...",
+        "",
+        .empty,
+        false,
+        false,
+        false,
+        theme,
+        &.{},
+        &.{},
+        &.{},
+        tags,
+        tui.egc_chunk_width(tags, 0, 1),
+    );
 }
 
 pub fn compare_entries(lhs: *const Entry, rhs: *const Entry) bool {

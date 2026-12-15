@@ -142,9 +142,9 @@ pub fn on_render_list_box(palette: *Type, button: *Type.ButtonType, theme: *cons
 
     const values = get_values(item_cbor);
     const icon_: []const u8 = values.kind.icon();
-    const color: u24 = 0x0;
+    const color: Widget.Theme.Color = .{ .color = 0x0 };
 
-    return tui.render_symbol(
+    return tui.render_symbol_color(
         &button.plane,
         0,
         values.label,
