@@ -13,6 +13,7 @@ pub const Type = @import("dropdown.zig").Create(@This());
 const ed = @import("../../editor.zig");
 const module_name = @typeName(@This());
 const Widget = @import("../../Widget.zig");
+const Button = @import("../../Button.zig");
 const info_view = @import("../../info_view.zig");
 const Panel = @import("../../Panel.zig");
 const richdoc = @import("richdoc");
@@ -101,6 +102,7 @@ pub fn load_entries(self: *Type) !usize {
     }.less_fn;
     std.mem.sort(Entry, self.entries.items, {}, less_fn);
     self.value.tag_cols = self.value.editor.completions.tag_cols();
+    try update_pending_header(self, self.value.editor, 0);
 
     if (self.value.tag_cols > 0) max_description += self.value.tag_cols + 1;
     max_description = @min(max_description, tui.screen().w -| max_label_len -| 10);
@@ -168,8 +170,9 @@ fn maybe_update_query(self: *Type, cursor: Buffer.Cursor) error{OutOfMemory}!voi
     defer self.allocator.free(query);
     const changed = if (self.value.last_query) |last| !std.mem.eql(u8, query, last) else true;
     if (changed) {
-        try update_query_text(self, cursor);
         _ = self.value.editor.refine_completions() catch |e| self.logger.err(module_name, e);
+        try update_pending_header(self, self.value.editor, 0);
+        try update_query_text(self, cursor);
     }
     no_matches(self);
 }
@@ -380,6 +383,51 @@ fn get_range(range_cbor: cbor.Raw) ?Selection {
 const TextEdit = struct { newText: []const u8 = &.{}, insert: ?Range = null, replace: ?Range = null };
 const Range = struct { start: Position, end: Position };
 const Position = struct { line: usize, character: usize };
+
+const PendingButton = Button.Options(void).ButtonType;
+
+pub fn update_pending_header(self: anytype, editor: *ed.Editor, first: usize) error{OutOfMemory}!void {
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(self.allocator);
+    if (editor.completions_request.is_pending()) |state| for (state.buckets.items) |b| if (!b.done) {
+        if (text.items.len == 0) try text.appendSlice(self.allocator, "… ");
+        try text.appendSlice(self.allocator, b.source.tag());
+        try text.appendSlice(self.allocator, "\u{00A0}");
+    };
+    const header = if (self.list_box.header_count > first)
+        self.list_box.list.widgets.items[first].widget.dynamic_cast(PendingButton)
+    else
+        null;
+    if (text.items.len == 0) {
+        if (header != null) self.list_box.remove_header(first);
+        return;
+    }
+    if (header) |button| return button.update_label(text.items);
+    const button = try Button.create_widget(void, self.allocator, self.list_box.list.parent, .{
+        .ctx = {},
+        .label = text.items,
+        .on_layout = on_layout_pending,
+        .on_render = on_render_pending,
+    });
+    _ = self.list_box.add_header(button) catch |e| {
+        button.deinit(self.allocator);
+        return e;
+    };
+}
+
+fn on_layout_pending(_: *void, _: *PendingButton) Widget.Layout {
+    return .{ .static = 1 };
+}
+
+fn on_render_pending(_: *void, button: *PendingButton, theme: *const Widget.Theme) bool {
+    const plane = &button.plane;
+    plane.set_base_style(theme.editor_widget);
+    plane.erase();
+    plane.home();
+    plane.set_style(.{ .bg = theme.editor_widget.bg, .fg = theme.input_placeholder.fg, .fs = theme.input_placeholder.fs });
+    _ = plane.print_aligned_right(0, "{s}", .{button.opts.label}) catch {};
+    return false;
+}
 
 pub fn compare_entries(lhs: *const Entry, rhs: *const Entry) bool {
     if (lhs.priority != rhs.priority) return lhs.priority > rhs.priority;

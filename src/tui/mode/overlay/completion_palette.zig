@@ -20,6 +20,7 @@ const get_insert_selection = @import("completion_dropdown.zig").get_insert_selec
 const show_info_panel = @import("completion_dropdown.zig").show_info_panel;
 const dupe_selected_item = @import("completion_dropdown.zig").dupe_selected_item;
 const select_item = @import("completion_dropdown.zig").select_item;
+const update_pending_header = @import("completion_dropdown.zig").update_pending_header;
 
 pub const label = "Select completion";
 pub const name = "completion";
@@ -50,7 +51,9 @@ pub fn load_entries(palette: *Type) !usize {
     const editor = tui.get_active_editor() orelse return error.NotFound;
     try palette.value.commands.init(palette);
     errdefer palette.value.commands.deinit();
-    return load_items(palette, editor);
+    const longest_hint = try load_items(palette, editor);
+    try update_pending_header(palette, editor, 1);
+    return longest_hint;
 }
 
 fn load_items(palette: *Type, editor: *ed.Editor) !usize {
@@ -229,8 +232,10 @@ const cmds = struct {
         _ = try ctx.args.match(.{tp.extract(&kind)});
         const selected = try dupe_selected_item(palette, palette.allocator);
         defer if (selected) |item| palette.allocator.free(item.bytes);
+        const editor = tui.get_active_editor() orelse return;
         clear_entries(palette);
-        palette.longest_hint = try load_items(palette, tui.get_active_editor() orelse return);
+        palette.longest_hint = try load_items(palette, editor);
+        try update_pending_header(palette, editor, 1);
         try palette.start_query(0);
         if (kind == .merge) if (selected) |item| select_item(palette, item);
     }
