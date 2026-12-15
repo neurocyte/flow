@@ -18,6 +18,8 @@ const get_query_selection = @import("completion_dropdown.zig").get_query_selecti
 const get_insert_mode = @import("completion_dropdown.zig").get_insert_mode;
 const get_insert_selection = @import("completion_dropdown.zig").get_insert_selection;
 const show_info_panel = @import("completion_dropdown.zig").show_info_panel;
+const dupe_selected_item = @import("completion_dropdown.zig").dupe_selected_item;
+const select_item = @import("completion_dropdown.zig").select_item;
 
 pub const label = "Select completion";
 pub const name = "completion";
@@ -29,12 +31,13 @@ pub const placement = .top_right;
 pub const Entry = struct {
     label: []const u8,
     sort_text: []const u8,
-    cbor: []const u8,
+    cbor: cbor.Raw,
 };
 
 pub const ValueType = struct {
     start: ed.CurSel = .{},
     query: ?Buffer.Selection = null,
+    data: []const u8 = &.{},
     commands: command.Collection(cmds) = undefined,
 };
 pub const defaultValue: ValueType = .{};
@@ -42,15 +45,23 @@ pub const defaultValue: ValueType = .{};
 var max_description: usize = 0;
 
 pub fn load_entries(palette: *Type) !usize {
-    max_description = 0;
-    var max_label_len: usize = 0;
-
     const editor = tui.get_active_editor() orelse return error.NotFound;
     try palette.value.commands.init(palette);
     errdefer palette.value.commands.deinit();
+    return load_items(palette, editor);
+}
+
+fn load_items(palette: *Type, editor: *ed.Editor) !usize {
+    max_description = 0;
+    var max_label_len: usize = 0;
     palette.value.start = editor.get_primary().*;
-    var iter = editor.completions.iterator();
-    while (try iter.next()) |cbor_item| {
+    palette.allocator.free(palette.value.data);
+    palette.value.data = &.{};
+    palette.value.data = try editor.completions.dupe_items(palette.allocator);
+    var iter: []const u8 = palette.value.data;
+    while (iter.len > 0) {
+        var cbor_item: cbor.Raw = .empty;
+        if (!try cbor.matchValue(&iter, cbor.extract(&cbor_item))) return error.BadCompletion;
         const values = get_values(cbor_item);
 
         if (palette.value.query == null) if (get_query_selection(editor, values)) |query| {
@@ -94,6 +105,7 @@ pub fn initial_query(palette: *Type, allocator: std.mem.Allocator) error{OutOfMe
 
 pub fn deinit(palette: *Type) void {
     if (tui.get_active_editor()) |editor| editor.completion_closed();
+    palette.allocator.free(palette.value.data);
     palette.value.commands.deinit();
 }
 
@@ -105,19 +117,19 @@ pub fn add_list_box_entry(palette: *Type, entry: *Entry, matches: ?[]const usize
     var value: std.Io.Writer.Allocating = .init(palette.allocator);
     defer value.deinit();
     const writer = &value.writer;
-    try writer.writeAll(entry.cbor);
+    try cbor.writeValue(writer, entry.cbor);
     try cbor.writeValue(writer, matches orelse &[_]usize{});
     try palette.list_box.add_item_with_handler(value.written(), select);
     palette.items += 1;
 }
 
 pub fn on_render_list_box(_: *Type, button: *Type.ButtonType, theme: *const Widget.Theme, selected: bool) bool {
-    var item_cbor: []const u8 = undefined;
-    var matches_cbor: []const u8 = undefined;
+    var item_cbor: cbor.Raw = .empty;
+    var matches_cbor: cbor.Raw = .empty;
 
     var iter = button.opts.label;
-    if (!(cbor.matchValue(&iter, cbor.extract_cbor(&item_cbor)) catch false)) return false;
-    if (!(cbor.matchValue(&iter, cbor.extract_cbor(&matches_cbor)) catch false)) return false;
+    if (!(cbor.matchValue(&iter, cbor.extract(&item_cbor)) catch false)) return false;
+    if (!(cbor.matchValue(&iter, cbor.extract(&matches_cbor)) catch false)) return false;
 
     const values = get_values(item_cbor);
     const icon_: []const u8 = values.kind.icon();
@@ -148,7 +160,7 @@ pub fn complete(palette: *Type, _: ?*Type.ButtonType) !void {
 
 fn select(list_box: **Type.ListBoxType, button: *Type.ButtonType, _: Type.Pos) void {
     const palette = list_box.*.opts.ctx;
-    const values = get_values(button.opts.label);
+    const values = get_values(.{ .bytes = button.opts.label });
     const editor = tui.get_active_editor() orelse return;
     if (palette.activate == .alternate)
         editor.get_primary().selection = get_insert_selection(editor, get_insert_mode(palette.activate), values, palette.value.query);
@@ -168,7 +180,7 @@ fn select(list_box: **Type.ListBoxType, button: *Type.ButtonType, _: Type.Pos) v
 
 pub fn updated(palette: *Type, button_: ?*Type.ButtonType) !void {
     const button = button_ orelse return cancel(palette, .empty());
-    const values = get_values(button.opts.label);
+    const values = get_values(.{ .bytes = button.opts.label });
     const editor = tui.get_active_editor() orelse return error.NotFound;
     editor.get_primary().selection = switch (palette.preview) {
         .normal => get_query_selection(editor, values),
@@ -198,4 +210,16 @@ const cmds = struct {
         try command.executeName("exit_overlay_mode", .empty_from(ctx));
     }
     pub const completion_overlay_cancel_meta: Meta = .{};
+
+    pub fn update_completion(palette: *Type, ctx: Ctx) Result {
+        var kind: ed.Editor.CompletionUpdate = .new;
+        _ = try ctx.args.match(.{tp.extract(&kind)});
+        const selected = try dupe_selected_item(palette, palette.allocator);
+        defer if (selected) |item| palette.allocator.free(item.bytes);
+        clear_entries(palette);
+        palette.longest_hint = try load_items(palette, tui.get_active_editor() orelse return);
+        try palette.start_query(0);
+        if (kind == .merge) if (selected) |item| select_item(palette, item);
+    }
+    pub const update_completion_meta: Meta = .{ .arguments = &.{.string} };
 };

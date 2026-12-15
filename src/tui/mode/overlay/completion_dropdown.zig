@@ -32,7 +32,7 @@ const info_box_widget_type: Widget.Type = .info_box;
 pub const Entry = struct {
     label: []const u8,
     sort_text: []const u8,
-    cbor: []const u8,
+    cbor: cbor.Raw,
 };
 
 pub const ValueType = struct {
@@ -66,8 +66,8 @@ pub fn load_entries(self: *Type) !usize {
     self.value.data = try self.value.editor.completions.dupe_items(self.allocator);
     var iter: []const u8 = self.value.data;
     while (iter.len > 0) {
-        var cbor_item: []const u8 = undefined;
-        if (!try cbor.matchValue(&iter, cbor.extract_cbor(&cbor_item))) return error.BadCompletion;
+        var cbor_item: cbor.Raw = .empty;
+        if (!try cbor.matchValue(&iter, cbor.extract(&cbor_item))) return error.BadCompletion;
         const values = get_values(cbor_item);
 
         if (self.value.query == null) if (get_query_selection(self.value.editor, values)) |query| {
@@ -188,19 +188,19 @@ pub fn add_list_box_entry(self: *Type, entry: *Entry, matches: ?[]const usize) !
     var value: std.Io.Writer.Allocating = .init(self.allocator);
     defer value.deinit();
     const writer = &value.writer;
-    try writer.writeAll(entry.cbor);
+    try cbor.writeValue(writer, entry.cbor);
     try cbor.writeValue(writer, matches orelse &[_]usize{});
     try self.list_box.add_item_with_handler(value.written(), select);
     self.items += 1;
 }
 
 pub fn on_render_list_box(self: *Type, button: *Type.ButtonType, theme: *const Widget.Theme, selected: bool) bool {
-    var item_cbor: []const u8 = undefined;
-    var matches_cbor: []const u8 = undefined;
+    var item_cbor: cbor.Raw = .empty;
+    var matches_cbor: cbor.Raw = .empty;
 
     var iter = button.opts.label;
-    if (!(cbor.matchValue(&iter, cbor.extract_cbor(&item_cbor)) catch false)) return false;
-    if (!(cbor.matchValue(&iter, cbor.extract_cbor(&matches_cbor)) catch false)) return false;
+    if (!(cbor.matchValue(&iter, cbor.extract(&item_cbor)) catch false)) return false;
+    if (!(cbor.matchValue(&iter, cbor.extract(&matches_cbor)) catch false)) return false;
 
     const values = get_values(item_cbor);
     const icon_: []const u8 = values.kind.icon();
@@ -288,7 +288,7 @@ pub const Values = struct {
     textEdit_newText: []const u8,
 };
 
-pub fn get_values(item_cbor: []const u8) Values {
+pub fn get_values(item_cbor: cbor.Raw) Values {
     var label_: []const u8 = "";
     var label_detail: []const u8 = "";
     var label_description: []const u8 = "";
@@ -300,11 +300,11 @@ pub fn get_values(item_cbor: []const u8) Values {
     var insertText: []const u8 = "";
     var insertTextFormat: usize = 0;
     var textEdit_newText: []const u8 = "";
-    var insert_cbor: []const u8 = &.{};
-    var replace_cbor: []const u8 = &.{};
-    var additionalTextEdits: []const u8 = &.{};
-    var item: []const u8 = &.{};
-    _ = cbor.match(item_cbor, .{
+    var insert_cbor: cbor.Raw = .empty;
+    var replace_cbor: cbor.Raw = .empty;
+    var additionalTextEdits: cbor.Raw = .empty;
+    var item: cbor.Raw = .empty;
+    _ = cbor.match(item_cbor.bytes, .{
         cbor.any, // token
         cbor.any, // file_path
         cbor.any, // row
@@ -321,10 +321,10 @@ pub fn get_values(item_cbor: []const u8) Values {
         cbor.extract(&insertText), // insertText
         cbor.extract(&insertTextFormat), // insertTextFormat
         cbor.extract(&textEdit_newText), // textEdit_newText
-        cbor.extract_cbor(&insert_cbor),
-        cbor.extract_cbor(&replace_cbor),
-        cbor.extract_cbor(&additionalTextEdits),
-        cbor.extract_cbor(&item),
+        cbor.extract(&insert_cbor),
+        cbor.extract(&replace_cbor),
+        cbor.extract(&additionalTextEdits),
+        cbor.extract(&item),
     }) catch false;
     return .{
         .label = label_,
@@ -332,8 +332,8 @@ pub fn get_values(item_cbor: []const u8) Values {
         .kind = @fromBackingInt(@intCast(kind)),
         .insert = get_range(insert_cbor),
         .replace = get_range(replace_cbor),
-        .additionalTextEdits = .{ .bytes = additionalTextEdits },
-        .item = .{ .bytes = item },
+        .additionalTextEdits = additionalTextEdits,
+        .item = item,
         .label_detail = label_detail,
         .label_description = label_description,
         .detail = detail,
@@ -345,11 +345,11 @@ pub fn get_values(item_cbor: []const u8) Values {
     };
 }
 
-fn get_range(range_cbor: []const u8) ?Selection {
+fn get_range(range_cbor: cbor.Raw) ?Selection {
     var range: Selection = .{};
-    return if (cbor.match(range_cbor, tp.null_) catch false)
+    return if (cbor.match(range_cbor.bytes, tp.null_) catch false)
         null
-    else if (cbor.match(range_cbor, .{
+    else if (cbor.match(range_cbor.bytes, .{
         cbor.extract(&range.begin.row),
         cbor.extract(&range.begin.col),
         cbor.extract(&range.end.row),
@@ -363,6 +363,17 @@ fn get_range(range_cbor: []const u8) ?Selection {
 const TextEdit = struct { newText: []const u8 = &.{}, insert: ?Range = null, replace: ?Range = null };
 const Range = struct { start: Position, end: Position };
 const Position = struct { line: usize, character: usize };
+
+pub fn dupe_selected_item(self: anytype, allocator: std.mem.Allocator) error{OutOfMemory}!?cbor.Raw {
+    const sel = self.selected orelse return null;
+    if (sel >= self.matches.items.len) return null;
+    return .{ .bytes = try allocator.dupe(u8, self.matches.items[sel].entry.cbor.bytes) };
+}
+
+pub fn select_item(self: anytype, item: cbor.Raw) void {
+    for (self.matches.items, 0..) |match, i| if (std.mem.eql(u8, match.entry.cbor.bytes, item.bytes))
+        return self.select_match(i);
+}
 
 pub fn get_query_selection(editor: *ed.Editor, values: Values) ?Selection {
     return get_replacement_selection(editor, tui.config().completion_insert_mode, values.insert, values.replace, null);
@@ -407,7 +418,7 @@ pub fn complete(self: *Type, _: ?*Type.ButtonType) !void {
 
 fn select(list_box: **Type.ListBoxType, button: *Type.ButtonType, _: Type.Pos) void {
     const self = list_box.*.opts.ctx;
-    const values = get_values(button.opts.label);
+    const values = get_values(.{ .bytes = button.opts.label });
     const sel = get_insert_selection(self.value.editor, get_insert_mode(self.activate), values, self.value.query);
     const text = if (values.insertText.len > 0)
         values.insertText
@@ -426,7 +437,7 @@ fn select(list_box: **Type.ListBoxType, button: *Type.ButtonType, _: Type.Pos) v
 pub fn updated(self: *Type, button_: ?*Type.ButtonType) !void {
     const button = button_ orelse return cancel(self, .empty());
     const mv = tui.mainview() orelse return;
-    const values = get_values(button.opts.label);
+    const values = get_values(.{ .bytes = button.opts.label });
     self.value.editor.resolve_completion(values.item, values.additionalTextEdits);
     switch (tui.config().completion_info_mode) {
         .none => {},
@@ -528,15 +539,20 @@ const cmds = struct {
     const Meta = command.Metadata;
     const Result = command.Result;
 
-    pub fn update_completion(self: *Type, _: Ctx) Result {
-        if (!self.value.editor.completions.is_pushed() and tui.config().completion_trigger == .automatic and self.value.editor.get_last_trigger_char() == null)
+    pub fn update_completion(self: *Type, ctx: Ctx) Result {
+        var kind: ed.Editor.CompletionUpdate = .new;
+        _ = try ctx.args.match(.{tp.extract(&kind)});
+        if (kind == .new and !self.value.editor.completions.is_pushed() and tui.config().completion_trigger == .automatic and self.value.editor.get_last_trigger_char() == null)
             return tp.self_pid().send(.{ "cmd", "palette_menu_cancel" }) catch |e| self.logger.err(module_name, e);
 
+        const selected = try dupe_selected_item(self, self.allocator);
+        defer if (selected) |item| self.allocator.free(item.bytes);
         clear_entries(self);
         self.longest_hint = try load_entries(self);
         try update_query_text(self, self.value.editor.get_primary().cursor);
+        if (kind == .merge) if (selected) |item| select_item(self, item);
     }
-    pub const update_completion_meta: Meta = .{};
+    pub const update_completion_meta: Meta = .{ .arguments = &.{.string} };
 
     pub fn completion_overlay_cancel(self: *Type, ctx: Ctx) Result {
         try cancel(self, ctx);
@@ -549,7 +565,7 @@ const cmds = struct {
         const info = info_view.from_layer(layer) orelse return;
         const button = self.selected_button() orelse return;
         const mv = tui.mainview() orelse return;
-        try mv.open_info_copy(info, get_values(button.opts.label).label);
+        try mv.open_info_copy(info, get_values(.{ .bytes = button.opts.label }).label);
     }
     pub const completion_info_to_panel_meta: Meta = .{ .description = "Open the completion info box in a panel" };
 

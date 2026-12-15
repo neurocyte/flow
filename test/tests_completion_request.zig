@@ -134,3 +134,47 @@ test "a request waits for each provider bucket" {
     defer a.free(items);
     try std.testing.expectEqualStrings("three", items);
 }
+
+test "publish shows partial results, then merges" {
+    var request: CompletionRequest = .{};
+    defer request.deinit(a);
+    try request.start(a, 1, 0, 0);
+    const state = request.get(1) orelse return error.TestUnexpectedResult;
+    _ = try state.add_bucket(a, .{ .provider = 3 });
+    (state.bucket(.lsp) orelse return error.TestUnexpectedResult).done = true;
+
+    try std.testing.expect(try request.publish(a, 1) == null);
+    try std.testing.expect(!request.is_shown());
+
+    try (state.bucket(.{ .provider = 3 }) orelse return error.TestUnexpectedResult).data.appendSlice(a, "one");
+    {
+        var first, const kind = try request.publish(a, 1) orelse return error.TestUnexpectedResult;
+        defer first.deinit(a);
+        try std.testing.expectEqual(.new, kind);
+        try std.testing.expect(request.is_shown());
+        try std.testing.expect(request.is_pending() != null);
+    }
+
+    const bucket = state.bucket(.{ .provider = 3 }) orelse return error.TestUnexpectedResult;
+    try bucket.data.appendSlice(a, "two");
+    bucket.done = true;
+    var final, const kind = try request.publish(a, 1) orelse return error.TestUnexpectedResult;
+    defer final.deinit(a);
+    try std.testing.expectEqual(.merge, kind);
+    try std.testing.expect(request.is_pending() == null);
+    const items = try final.dupe_items(a);
+    defer a.free(items);
+    try std.testing.expectEqualStrings("onetwo", items);
+}
+
+test "publish of a request that is done at once is new" {
+    var request: CompletionRequest = .{};
+    defer request.deinit(a);
+    try request.start(a, 1, 0, 0);
+    (request.get(1).?.bucket(.lsp) orelse return error.TestUnexpectedResult).done = true;
+    try std.testing.expect(try request.publish(a, 2) == null);
+    var result, const kind = try request.publish(a, 1) orelse return error.TestUnexpectedResult;
+    defer result.deinit(a);
+    try std.testing.expectEqual(.new, kind);
+    try std.testing.expect(request.is_pending() == null);
+}

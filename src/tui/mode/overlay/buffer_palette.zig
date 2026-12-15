@@ -56,7 +56,7 @@ pub fn add_list_box_entry(palette: *Type, entry: *Entry, matches: ?[]const usize
 }
 
 pub fn on_render_list_box(_: *Type, button: *Type.ButtonType, theme: *const Widget.Theme, selected: bool) bool {
-    return tui.render_file_item_cbor(&button.plane, button.opts.label, button.active, selected, button.hover, theme);
+    return tui.render_file_item_cbor(&button.plane, .{ .bytes = button.opts.label }, button.active, selected, button.hover, theme);
 }
 
 fn select(list_box: **Type.ListBoxType, button: *Type.ButtonType, _: Type.Pos) void {

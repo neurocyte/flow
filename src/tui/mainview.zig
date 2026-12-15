@@ -3370,6 +3370,16 @@ const cmds = struct {
         },
     };
 
+    pub fn completion_timeout(self: *Self, ctx: Ctx) Result {
+        var token: u32 = 0;
+        if (!try ctx.args.match(.{tp.extract(&token)}))
+            return error.InvalidCompletionTimeoutArgument;
+        const editor = self.get_editor_for_completion(token) orelse return;
+        editor.completion_timeout(token);
+        return self.completion_source_changed(editor, token, ctx);
+    }
+    pub const completion_timeout_meta: Meta = .{ .arguments = &.{.integer} };
+
     /// ["completion_provider", id, name, tag, file_types, trigger_chars, priority] for each registration
     pub fn get_completion_providers(self: *Self, ctx: Ctx) Result {
         const reply = ctx.reply orelse return;
@@ -4328,7 +4338,7 @@ pub fn actor_exited(self: *Self, actor: tp.piid, ctx: command.Context) !bool {
 
 fn completion_source_changed(self: *Self, editor: *ed.Editor, token: u32, ctx: command.Context) !void {
     if (self.get_active_editor() != editor) return editor.drop_completion(token);
-    if (try editor.finish_completion_if_done(token, .empty_from(ctx)))
+    if (try editor.publish_completions(token, .empty_from(ctx)))
         try open_completions(null, ctx);
 }
 

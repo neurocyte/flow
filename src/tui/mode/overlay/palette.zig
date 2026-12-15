@@ -650,6 +650,10 @@ pub fn Create(options: type) type {
             self.fill_rows() catch {};
         }
 
+        pub fn select_match(self: *Self, idx: usize) void {
+            self.select_index(idx, .jump);
+        }
+
         pub fn selected_button(self: *Self) ?*ButtonType {
             if (self.list_box.get_selected()) |button| return button;
             if (async_query) return null;

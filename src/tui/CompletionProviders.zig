@@ -39,6 +39,8 @@ pub const TriggerKind = enum { invoked, trigger_character };
 
 pub const Progress = enum { more, final };
 
+pub const timeout_us = 10 * std.time.us_per_s;
+
 pub const Request = struct {
     token: u32,
     buffer_id: Buffer.Id,

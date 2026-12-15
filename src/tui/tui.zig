@@ -4282,7 +4282,7 @@ fn render_file_item(
     icon: []const u8,
     color: u24,
     indicator: []const u8,
-    matches_cbor: []const u8,
+    matches_cbor: cbor.Raw,
     active: bool,
     selected: bool,
     hover: bool,
@@ -4311,7 +4311,7 @@ fn render_file_item(
     self.set_style(style_hint);
     _ = self.print_aligned_right(0, "{s}\u{00A0}", .{indicator}) catch {};
 
-    var iter = matches_cbor;
+    var iter = matches_cbor.bytes;
     var index: usize = 0;
     var len = cbor.decodeArrayHeader(&iter) catch return false;
     while (len > 0) : (len -= 1) {
@@ -4322,20 +4322,20 @@ fn render_file_item(
     return false;
 }
 
-pub fn render_file_item_cbor(self: *renderer.Plane, file_item_cbor: []const u8, active: bool, selected: bool, hover: bool, theme_: *const Widget.Theme) bool {
-    var iter = file_item_cbor;
+pub fn render_file_item_cbor(self: *renderer.Plane, file_item_cbor: cbor.Raw, active: bool, selected: bool, hover: bool, theme_: *const Widget.Theme) bool {
+    var iter = file_item_cbor.bytes;
     var file_path_: []const u8 = undefined;
     var icon: []const u8 = undefined;
     var color: u24 = undefined;
     var indicator: []const u8 = undefined;
-    var matches_cbor: []const u8 = undefined;
+    var matches_cbor: cbor.Raw = .empty;
 
     if (!(cbor.matchString(&iter, &file_path_) catch false)) @panic("invalid buffer file path");
     if (!(cbor.matchString(&iter, &icon) catch false)) @panic("invalid buffer file type icon");
     if (!(cbor.matchInt(u24, &iter, &color) catch false)) @panic("invalid buffer file type color");
     if (!(cbor.matchString(&iter, &indicator) catch false)) indicator = "";
 
-    if (!(cbor.matchValue(&iter, cbor.extract_cbor(&matches_cbor)) catch false)) @panic("invalid matches cbor");
+    if (!(cbor.matchValue(&iter, cbor.extract(&matches_cbor)) catch false)) @panic("invalid matches cbor");
     return render_file_item(self, file_path_, icon, color, indicator, matches_cbor, active, selected, hover, theme_);
 }
 
@@ -4347,7 +4347,7 @@ pub fn render_symbol(
     color: u24,
     detail: []const u8,
     description: []const u8,
-    matches_cbor: []const u8,
+    matches_cbor: cbor.Raw,
     active: bool,
     selected: bool,
     hover: bool,
@@ -4389,7 +4389,7 @@ pub fn render_symbol(
         _ = self.print_right(" {s}{s} ", .{ desc, description_suffix }) catch {};
     }
 
-    var iter = matches_cbor;
+    var iter = matches_cbor.bytes;
     var index: usize = 0;
     var len = cbor.decodeArrayHeader(&iter) catch return false;
     while (len > 0) : (len -= 1) {
