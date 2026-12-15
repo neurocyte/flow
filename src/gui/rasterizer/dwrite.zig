@@ -89,6 +89,17 @@ fn designGlyphAdvancePx(face: *win32.IDWriteFontFace, codepoint: u32, ppu: f64) 
     return if (adv > 0) adv else null;
 }
 
+fn glyphOverflowsCell(face: *win32.IDWriteFontFace, glyph: u16, size_px: u16, cell_w: u16) bool {
+    var m: win32.DWRITE_FONT_METRICS = undefined;
+    face.GetMetrics(&m);
+    if (m.designUnitsPerEm == 0) return false;
+    var gm: [1]win32.DWRITE_GLYPH_METRICS = undefined;
+    const gi_arr: [2]u16 = .{ glyph, 0 };
+    if (face.GetDesignGlyphMetrics(@ptrCast(&gi_arr), 1, &gm, 0) < 0) return false;
+    const ppu = @as(f64, @floatFromInt(size_px)) / @as(f64, @floatFromInt(m.designUnitsPerEm));
+    return @as(f64, @floatFromInt(gm[0].advanceWidth)) * ppu > @as(f64, @floatFromInt(cell_w)) * 1.2;
+}
+
 fn faceKeyHash(face: *win32.IDWriteFontFace) ?u64 {
     var count: u32 = 0;
     if (face.GetFiles(&count, null) < 0 or count == 0 or count > 4) return null;
@@ -647,12 +658,15 @@ fn renderFromFace(
     const off_x: i32 = bounds.left;
     const off_y: i32 = bounds.top;
 
-    if (constraint.doesAnything()) {
+    const overflows = split == .single and !constraint.doesAnything() and
+        glyphOverflowsCell(face, gi[0], size_px, cell_size.x);
+    const effective_constraint: glyph_constraint.Constraint = if (overflows) .{ .size = .fit } else constraint;
+    if (effective_constraint.doesAnything()) {
         const rect_w: f64 = @floatFromInt(src_w);
         const rect_h: f64 = @floatFromInt(src_h);
         const cell_h_f: f64 = @floatFromInt(cell_size.y);
 
-        const cg = constraint.constrain(.{
+        const cg = effective_constraint.constrain(.{
             .width = rect_w,
             .height = rect_h,
             .x = @floatFromInt(bounds.left),
@@ -661,7 +675,7 @@ fn renderFromFace(
 
         const cell_w_f: f64 = @floatFromInt(metrics.cell_width);
         var gx: f64 = cg.x;
-        if (constraint.size != .stretch and metrics.face_width < cell_w_f)
+        if (effective_constraint.size != .stretch and metrics.face_width < cell_w_f)
             gx += @round((cell_w_f - metrics.face_width) / 2.0);
 
         rescale: {
