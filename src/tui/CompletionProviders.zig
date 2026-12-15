@@ -62,6 +62,8 @@ pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
 
 pub const RegisterError = error{ OutOfMemory, InvalidCompletionProvider, AlreadyRegistered } || cbor.Error;
 
+pub const max_tag_cols = 8;
+
 /// registration is a map: {name, tag, file_types, trigger_chars, priority}
 /// an actor registers at most one provider
 pub fn register(self: *Self, allocator: std.mem.Allocator, registration: cbor.Raw, reply: command.Reply) RegisterError!Id {
@@ -109,6 +111,7 @@ pub fn register(self: *Self, allocator: std.mem.Allocator, registration: cbor.Ra
     const name_ = name orelse return error.InvalidCompletionProvider;
     const tag_ = tag orelse return error.InvalidCompletionProvider;
     if (name_.len == 0 or tag_.len == 0) return error.InvalidCompletionProvider;
+    if (!std.unicode.utf8ValidateSlice(tag_)) return error.InvalidCompletionProvider;
 
     const owned_name = try allocator.dupe(u8, name_);
     errdefer allocator.free(owned_name);

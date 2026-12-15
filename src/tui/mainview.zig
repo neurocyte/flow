@@ -3337,6 +3337,9 @@ const cmds = struct {
             return error.InvalidRegisterCompletionProviderArgument;
         const id = try self.completion_providers.register(self.allocator, registration, reply);
         errdefer self.completion_providers.remove(self.allocator, id);
+        const provider = self.completion_providers.get(id) orelse return error.InvalidCompletionProvider;
+        if (tui.egc_chunk_width(provider.tag, 0, 1) > CompletionProviders.max_tag_cols)
+            return error.CompletionProviderTagTooLong;
         const actor = tp.pid.from_id(reply.piid) orelse return error.Dead;
         defer actor.deinit();
         try actor.link();

@@ -55,6 +55,7 @@ test "register needs a name and a tag" {
     try std.testing.expectError(error.InvalidCompletionProvider, register(&providers, 1, .{ .name = "x" }));
     try std.testing.expectError(error.InvalidCompletionProvider, register(&providers, 1, .{ .name = "x", .tag = "" }));
     try std.testing.expectError(error.InvalidCompletionProvider, register(&providers, 1, .{ .name = "x", .tag = "x", .trigger_chars = .{"ab"} }));
+    try std.testing.expectError(error.InvalidCompletionProvider, register(&providers, 1, .{ .name = "x", .tag = "\xff" }));
     try std.testing.expectEqual(@as(usize, 0), providers.providers.items.len);
 }
 
