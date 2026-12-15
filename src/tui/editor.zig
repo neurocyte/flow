@@ -8821,12 +8821,33 @@ pub const Editor = struct {
         try self.completions_request.start(self.allocator, token, cursor.row, cursor.col);
         if (tui.config().completion_info_mode == .panel) if (!mv.is_any_panel_view_showing())
             self.clamp_offset(mv.get_panel_height(), ctx.now);
+        self.send_provider_requests(mv, token, &source_location, ctx);
         project_manager.completion(source_location, token) catch |e| {
             self.completions_request.deinit(self.allocator);
             return e;
         };
     }
     pub const completion_meta: Meta = .{ .description = "Language: Show completions at cursor" };
+
+    fn send_provider_requests(self: *Self, mv: anytype, token: u32, source_location: *const project_manager.SourceLocation, ctx: Context) void {
+        if (mv.completion_providers.providers.items.len == 0) return;
+        const buffer = self.buffer orelse return;
+        var trigger_char: []const u8 = "";
+        const triggered = (ctx.args.match(.{tp.extract(&trigger_char)}) catch false) and trigger_char.len == 1;
+        const prefix = self.get_selection(self.guest_completion_range(.insert), self.allocator) catch return;
+        defer self.allocator.free(prefix);
+        mv.completion_providers.send_request(self.allocator, .{
+            .token = token,
+            .buffer_id = buffer.id,
+            .file_path = source_location.src.path,
+            .file_type = if (self.file_type) |ft| ft.name else file_type_config.default.name,
+            .line = source_location.src.line,
+            .character = source_location.src.column,
+            .trigger_kind = if (triggered) .trigger_character else .invoked,
+            .trigger_char = if (triggered) trigger_char[0] else null,
+            .prefix = prefix,
+        });
+    }
 
     pub fn show_symbols(self: *Self, _: Context) Result {
         const file_path = self.file_path orelse return;

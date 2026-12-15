@@ -37,6 +37,7 @@ const Widget = @import("Widget.zig");
 const WidgetList = @import("WidgetList.zig");
 const WidgetStack = @import("WidgetStack.zig");
 const ed = @import("editor.zig");
+const CompletionProviders = @import("CompletionProviders.zig");
 const buffer_lsp = @import("buffer_lsp.zig");
 const home = @import("home.zig");
 const LspInfo = @import("lsp_info.zig");
@@ -95,6 +96,7 @@ last_match_text: ?[]const u8 = null,
 location_history_: location_history,
 info_history_: info_history,
 buffer_manager: Buffer.Manager,
+completion_providers: CompletionProviders = .{},
 filelist_streams: std.array_hash_map.Auto(FileList.Stream, StreamInfo) = .empty,
 next_filelist_stream: FileList.Stream = FileList.stream_first_dynamic,
 filelists: FileList.Manager = undefined,
@@ -212,6 +214,7 @@ pub fn create(allocator: std.mem.Allocator) CreateError!Widget {
 }
 
 pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+    self.completion_providers.deinit(self.allocator);
     self.bottom_area.deinit();
     self.hide_link_line();
     self.link_line_overlay.deinit(allocator);
@@ -3327,6 +3330,41 @@ const cmds = struct {
         },
     };
 
+    /// replies ["completion_provider", id], then sends completion requests on the same reply
+    pub fn register_completion_provider(self: *Self, ctx: Ctx) Result {
+        const reply = ctx.reply orelse return error.RemoteClientRequired;
+        var registration: cbor.Raw = .empty;
+        if (!try ctx.args.match(.{tp.extract(&registration)}))
+            return error.InvalidRegisterCompletionProviderArgument;
+        const id = try self.completion_providers.register(self.allocator, registration, reply);
+        errdefer self.completion_providers.remove(self.allocator, id);
+        const actor = tp.pid.from_id(reply.piid) orelse return error.Dead;
+        defer actor.deinit();
+        try actor.link();
+        try reply.send(.{ "completion_provider", id }).check();
+        ctx.set_async_response();
+    }
+    pub const register_completion_provider_meta: Meta = .{
+        .description = "Register a remote completion provider",
+        .arguments = &.{.object},
+    };
+
+    /// ["completion_provider", id, name, tag, file_types, trigger_chars, priority] for each registration
+    pub fn get_completion_providers(self: *Self, ctx: Ctx) Result {
+        const reply = ctx.reply orelse return;
+        for (self.completion_providers.providers.items) |provider|
+            try reply.send(.{
+                "completion_provider",
+                provider.id,
+                provider.name,
+                provider.tag,
+                provider.file_types,
+                provider.trigger_chars,
+                provider.priority,
+            }).check();
+    }
+    pub const get_completion_providers_meta: Meta = .{};
+
     pub fn rename_symbol_item(self: *Self, ctx: Ctx) Result {
         var iter = ctx.args.buf;
         var len = try cbor.decodeArrayHeader(&iter);
@@ -4254,6 +4292,10 @@ pub fn get_editor_for_file(self: *Self, file_path: []const u8) ?*ed.Editor {
                 return &p.editor;
     }
     return null;
+}
+
+pub fn actor_exited(self: *Self, actor: tp.piid) bool {
+    return self.completion_providers.actor_exited(self.allocator, actor);
 }
 
 pub fn open_completions(style: ?@import("config").CompletionStyle, ctx: command.Context) !void {

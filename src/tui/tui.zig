@@ -54,6 +54,7 @@ pub const exports = struct {
     pub const info_box_placement = @import("info_box_placement.zig");
     pub const info_history = @import("info_history.zig");
     pub const link_dispatch = @import("link_dispatch.zig");
+    pub const CompletionProviders = @import("CompletionProviders.zig");
 };
 
 const Allocator = std.mem.Allocator;
@@ -888,6 +889,9 @@ fn receive_safe(self: *Self, from: tp.pid_ref, m: tp.message) !void {
         }
         return;
     };
+
+    if (try m.match(.{ "exit", tp.more })) if (mainview()) |mv| if (mv.actor_exited(from.instance_id()))
+        return;
 
     if (try m.match(.{ "exit", tp.more })) {
         if (try m.match(.{ tp.string, "normal" }) or
