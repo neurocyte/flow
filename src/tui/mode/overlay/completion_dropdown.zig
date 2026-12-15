@@ -32,6 +32,7 @@ const info_box_widget_type: Widget.Type = .info_box;
 pub const Entry = struct {
     label: []const u8,
     sort_text: []const u8,
+    priority: i32,
     cbor: cbor.Raw,
 };
 
@@ -43,6 +44,7 @@ pub const ValueType = struct {
     last_query: ?[]const u8 = null,
     commands: command.Collection(cmds) = undefined,
     data: []const u8 = &.{},
+    tag_cols: usize = 0,
     info_box_layer: ?*tui.WidgetLayerBox = null,
 };
 pub const defaultValue: ValueType = .{};
@@ -78,6 +80,7 @@ pub fn load_entries(self: *Type) !usize {
             .cbor = cbor_item,
             .label = values.label,
             .sort_text = values.sort_text,
+            .priority = ed.Editor.CompletionItemSource.of(values.item).source().priority(),
         };
 
         var lines = std.mem.splitScalar(u8, values.label_description, '\n');
@@ -89,6 +92,7 @@ pub fn load_entries(self: *Type) !usize {
 
     const less_fn = struct {
         fn less_fn(_: void, lhs: Entry, rhs: Entry) bool {
+            if (lhs.priority != rhs.priority) return lhs.priority > rhs.priority;
             const sort_text_equal = std.mem.eql(u8, lhs.sort_text, rhs.sort_text);
             const lhs_str = if (!sort_text_equal and lhs.sort_text.len > 0) lhs.sort_text else lhs.label;
             const rhs_str = if (!sort_text_equal and rhs.sort_text.len > 0) rhs.sort_text else rhs.label;
@@ -96,7 +100,9 @@ pub fn load_entries(self: *Type) !usize {
         }
     }.less_fn;
     std.mem.sort(Entry, self.entries.items, {}, less_fn);
+    self.value.tag_cols = self.value.editor.completions.tag_cols();
 
+    if (self.value.tag_cols > 0) max_description += self.value.tag_cols + 1;
     max_description = @min(max_description, tui.screen().w -| max_label_len -| 10);
     return @max(max_description, if (max_label_len > label.len + 3) 0 else label.len + 3 - max_label_len);
 }
@@ -214,7 +220,9 @@ pub fn on_render_list_box(self: *Type, button: *Type.ButtonType, theme: *const W
         self.value.editor.plane.cursor_enable(@intCast(cursor.row), @intCast(cursor.col), tui.get_cursor_shape());
 
     const lead_cols: usize = if (tui.config().show_fileicons) 5 else 2;
-    const hint_cols = @as(usize, button.plane.dim_x()) -| (lead_cols + values.label.len);
+    const tag_cols = self.value.tag_cols;
+    const tag_area: usize = if (tag_cols > 0) tag_cols + 1 else 0;
+    const hint_cols = @as(usize, button.plane.dim_x()) -| (lead_cols + values.label.len + tag_area);
     const detail = clip_hint(values.label_detail, detail_limit, hint_cols);
     var description_lines = std.mem.splitScalar(u8, values.label_description, '\n');
     const desc = clip_hint(description_lines.first(), description_limit, hint_cols -| detail.cols() -| 2);
@@ -235,6 +243,8 @@ pub fn on_render_list_box(self: *Type, button: *Type.ButtonType, theme: *const W
         detail.suffix,
         desc.suffix,
         &.{},
+        if (tag_cols > 0) ed.Editor.CompletionItemSource.of(values.item).source().tag() else "",
+        tag_cols,
     );
     if (!selected) return more;
     const layer = self.value.info_box_layer orelse return more;
@@ -370,6 +380,11 @@ fn get_range(range_cbor: cbor.Raw) ?Selection {
 const TextEdit = struct { newText: []const u8 = &.{}, insert: ?Range = null, replace: ?Range = null };
 const Range = struct { start: Position, end: Position };
 const Position = struct { line: usize, character: usize };
+
+pub fn compare_entries(lhs: *const Entry, rhs: *const Entry) bool {
+    if (lhs.priority != rhs.priority) return lhs.priority > rhs.priority;
+    return std.mem.order(u8, lhs.sort_text, rhs.sort_text) == .lt;
+}
 
 pub fn dupe_selected_item(self: anytype, allocator: std.mem.Allocator) error{OutOfMemory}!?cbor.Raw {
     const sel = self.selected orelse return null;

@@ -352,10 +352,9 @@ pub fn Create(options: type) type {
             }
             const less_fn = struct {
                 fn less_fn(_: void, lhs: Scored, rhs: Scored) bool {
-                    return if (lhs.score == rhs.score)
-                        std.mem.order(u8, lhs.match.entry.sort_text, rhs.match.entry.sort_text) == .lt
-                    else
-                        lhs.score > rhs.score;
+                    if (lhs.score != rhs.score) return lhs.score > rhs.score;
+                    if (@hasDecl(options, "compare_entries")) return options.compare_entries(lhs.match.entry, rhs.match.entry);
+                    return std.mem.order(u8, lhs.match.entry.sort_text, rhs.match.entry.sort_text) == .lt;
                 }
             }.less_fn;
             std.mem.sort(Scored, scored.items, {}, less_fn);

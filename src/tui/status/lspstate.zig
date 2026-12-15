@@ -90,7 +90,7 @@ fn current(self: *Self) ?Current {
 
 fn symbol(status: LspStatus) []const u8 {
     return switch (status) {
-        .running, .starting => "󰒋 ",
+        .running, .starting => tui.server_icon ++ " ",
         else => "󰅚 ",
     };
 }

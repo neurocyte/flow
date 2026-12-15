@@ -41,6 +41,8 @@ const DbusClient = @import("DbusClient.zig");
 const RcServer = @import("RcServer");
 const Terminal = @import("Terminal");
 
+pub const server_icon = "󰒋";
+
 // exports for unittesting
 pub const exports = struct {
     pub const mode = struct {
@@ -4355,6 +4357,8 @@ pub fn render_symbol(
     detail_suffix: []const u8,
     description_suffix: []const u8,
     detail_prefix: []const u8,
+    tag: []const u8,
+    tag_cols: usize,
 ) bool {
     const style_base = theme_.editor_widget;
     const style_symbol = if (active) theme_.editor_cursor else if (hover or selected) theme_.editor_selection else theme_.editor_widget;
@@ -4383,10 +4387,16 @@ pub fn render_symbol(
     self.set_style(style_detail);
     _ = self.print("{s}{s}{s}", .{ detail_prefix, detail, detail_suffix }) catch {};
 
+    const blanks: [16]u8 = @splat(' ');
+    const tag_area = blanks[0..if (tag_cols > 0) @min(tag_cols + 1, blanks.len) else 0];
     var lines = std.mem.splitScalar(u8, description, '\n');
     if (lines.next()) |desc| {
         self.set_style(style_description);
-        _ = self.print_right(" {s}{s} ", .{ desc, description_suffix }) catch {};
+        _ = self.print_right(" {s}{s} {s}", .{ desc, description_suffix, tag_area }) catch {};
+    }
+    if (tag_cols > 0) {
+        self.set_style(style_detail);
+        _ = self.print_aligned_right(0, "{s}\u{00A0}", .{tag}) catch {};
     }
 
     var iter = matches_cbor.bytes;

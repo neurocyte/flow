@@ -31,6 +31,7 @@ pub const placement = .top_right;
 pub const Entry = struct {
     label: []const u8,
     sort_text: []const u8,
+    priority: i32,
     cbor: cbor.Raw,
 };
 
@@ -38,6 +39,7 @@ pub const ValueType = struct {
     start: ed.CurSel = .{},
     query: ?Buffer.Selection = null,
     data: []const u8 = &.{},
+    tag_cols: usize = 0,
     commands: command.Collection(cmds) = undefined,
 };
 pub const defaultValue: ValueType = .{};
@@ -72,6 +74,7 @@ fn load_items(palette: *Type, editor: *ed.Editor) !usize {
             .cbor = cbor_item,
             .label = values.label,
             .sort_text = values.sort_text,
+            .priority = ed.Editor.CompletionItemSource.of(values.item).source().priority(),
         };
 
         var lines = std.mem.splitScalar(u8, values.label_description, '\n');
@@ -83,6 +86,7 @@ fn load_items(palette: *Type, editor: *ed.Editor) !usize {
 
     const less_fn = struct {
         fn less_fn(_: void, lhs: Entry, rhs: Entry) bool {
+            if (lhs.priority != rhs.priority) return lhs.priority > rhs.priority;
             const sort_text_equal = std.mem.eql(u8, lhs.sort_text, rhs.sort_text);
             const lhs_str = if (!sort_text_equal and lhs.sort_text.len > 0) lhs.sort_text else lhs.label;
             const rhs_str = if (!sort_text_equal and rhs.sort_text.len > 0) rhs.sort_text else rhs.label;
@@ -90,7 +94,9 @@ fn load_items(palette: *Type, editor: *ed.Editor) !usize {
         }
     }.less_fn;
     std.mem.sort(Entry, palette.entries.items, {}, less_fn);
+    palette.value.tag_cols = editor.completions.tag_cols();
 
+    if (palette.value.tag_cols > 0) max_description += palette.value.tag_cols + 1;
     max_description = @min(max_description, tui.screen().w -| max_label_len -| 10);
     return @max(max_description, if (max_label_len > label.len + 3) 0 else label.len + 3 - max_label_len);
 }
@@ -123,7 +129,7 @@ pub fn add_list_box_entry(palette: *Type, entry: *Entry, matches: ?[]const usize
     palette.items += 1;
 }
 
-pub fn on_render_list_box(_: *Type, button: *Type.ButtonType, theme: *const Widget.Theme, selected: bool) bool {
+pub fn on_render_list_box(palette: *Type, button: *Type.ButtonType, theme: *const Widget.Theme, selected: bool) bool {
     var item_cbor: cbor.Raw = .empty;
     var matches_cbor: cbor.Raw = .empty;
 
@@ -151,7 +157,14 @@ pub fn on_render_list_box(_: *Type, button: *Type.ButtonType, theme: *const Widg
         &.{},
         &.{},
         &.{},
+        if (palette.value.tag_cols > 0) ed.Editor.CompletionItemSource.of(values.item).source().tag() else "",
+        palette.value.tag_cols,
     );
+}
+
+pub fn compare_entries(lhs: *const Entry, rhs: *const Entry) bool {
+    if (lhs.priority != rhs.priority) return lhs.priority > rhs.priority;
+    return lhs.label.len < rhs.label.len;
 }
 
 pub fn complete(palette: *Type, _: ?*Type.ButtonType) !void {

@@ -548,7 +548,31 @@ pub const Editor = struct {
 
     const HoverPos = struct { row: usize, col: usize };
 
-    pub const CompletionSource = union(enum) { lsp, pushed, provider: CompletionProviders.Id };
+    pub const CompletionSource = union(enum) {
+        lsp,
+        pushed,
+        provider: CompletionProviders.Id,
+
+        pub fn tag(self: CompletionSource) []const u8 {
+            return switch (self) {
+                .lsp => tui.server_icon,
+                .pushed => "",
+                .provider => |id| if (get_provider(id)) |p| p.tag else "",
+            };
+        }
+
+        pub fn priority(self: CompletionSource) i32 {
+            return switch (self) {
+                .lsp, .pushed => 0,
+                .provider => |id| if (get_provider(id)) |p| p.priority else 0,
+            };
+        }
+
+        fn get_provider(id: CompletionProviders.Id) ?*const CompletionProviders.Provider {
+            const mv = tui.mainview() orelse return null;
+            return mv.completion_providers.get(id);
+        }
+    };
     pub const CompletionUpdate = enum { new, merge };
 
     pub const CompletionItemSource = union(enum) {
@@ -563,6 +587,14 @@ pub const Editor = struct {
             if (cbor.match(item.bytes, .{ cbor.extract(&id), cbor.extract(&index) }) catch false)
                 return .{ .provider = .{ .id = id, .index = index } };
             return .lsp;
+        }
+
+        pub fn source(self: CompletionItemSource) CompletionSource {
+            return switch (self) {
+                .lsp => .lsp,
+                .pushed => .pushed,
+                .provider => |p| .{ .provider = p.id },
+            };
         }
     };
 
@@ -631,6 +663,16 @@ pub const Editor = struct {
         pub fn is_empty(self: *const @This()) bool {
             for (self.buckets.items) |b| if (b.data.items.len > 0) return false;
             return true;
+        }
+
+        pub fn tag_cols(self: *const @This()) usize {
+            var sources: usize = 0;
+            var width: usize = 0;
+            for (self.buckets.items) |b| if (b.data.items.len > 0) {
+                sources += 1;
+                width = @max(width, tui.egc_chunk_width(b.source.tag(), 0, 1));
+            };
+            return if (sources > 1) width else 0;
         }
 
         pub fn is_pushed(self: *const @This()) bool {
