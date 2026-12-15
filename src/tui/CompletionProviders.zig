@@ -35,9 +35,8 @@ pub const Provider = struct {
     }
 };
 
-pub const TriggerKind = enum { invoked, trigger_character };
-
-pub const Progress = enum { more, final };
+pub const TriggerKind = enum { invoked, trigger_character, incomplete };
+pub const Progress = enum { more, final, incomplete };
 
 pub const timeout_us = 10 * std.time.us_per_s;
 
@@ -186,30 +185,38 @@ fn remove_at(self: *Self, allocator: std.mem.Allocator, i: usize) void {
 pub fn wants(provider: *const Provider, request: *const Request) bool {
     if (!provider.handles(request.file_type)) return false;
     return switch (request.trigger_kind) {
-        .invoked => true,
+        .invoked, .incomplete => true,
         .trigger_character => provider.has_trigger_char(request.trigger_char orelse return false),
     };
 }
 
 pub fn send_request(self: *const Self, request: *const Request) void {
+    for (self.providers.items) |*provider| if (wants(provider, request)) send(provider, request);
+}
+
+fn send(provider: *const Provider, request: *const Request) void {
     var trigger_char_buf: [1]u8 = undefined;
     const trigger_char: ?[]const u8 = if (request.trigger_char) |c| blk: {
         trigger_char_buf[0] = c;
         break :blk &trigger_char_buf;
     } else null;
-    for (self.providers.items) |*provider| if (wants(provider, request)) {
-        _ = provider.reply.send(.{
-            "completion_request",
-            request.token,
-            request.buffer_id,
-            request.file_path,
-            request.line,
-            request.character,
-            request.trigger_kind,
-            trigger_char,
-            request.prefix,
-        });
-    };
+    _ = provider.reply.send(.{
+        "completion_request",
+        request.token,
+        request.buffer_id,
+        request.file_path,
+        request.line,
+        request.character,
+        request.trigger_kind,
+        trigger_char,
+        request.prefix,
+    });
+}
+
+pub fn send_request_to(self: *Self, id: Id, request: *const Request) bool {
+    const provider = self.get(id) orelse return false;
+    send(provider, request);
+    return true;
 }
 
 pub fn send_cancel(self: *Self, token: u32, id: Id) void {

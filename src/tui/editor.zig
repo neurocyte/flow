@@ -506,6 +506,7 @@ pub const Editor = struct {
     completions_reply: ?command.Reply = null,
     completions_request: CompletionRequest = .{},
     completions_refresh_pending: bool = false,
+    completions_refine_pending: bool = false,
     completions_timer: ?tp.Cancellable = null,
     code_actions: struct {
         token: u32 = 0,
@@ -556,6 +557,14 @@ pub const Editor = struct {
         count: usize = 0,
         is_incomplete: bool = false,
         done: bool = false,
+        stale: bool = false,
+
+        pub fn refill(self: *@This()) void {
+            if (!self.stale) return;
+            self.stale = false;
+            self.data.clearRetainingCapacity();
+            self.count = 0;
+        }
     };
 
     const CompletionState = struct {
@@ -578,7 +587,7 @@ pub const Editor = struct {
             for (self.buckets.items) |b| {
                 var data = try b.data.clone(allocator);
                 errdefer data.deinit(allocator);
-                result.buckets.appendAssumeCapacity(.{ .source = b.source, .data = data, .count = b.count, .is_incomplete = b.is_incomplete, .done = b.done });
+                result.buckets.appendAssumeCapacity(.{ .source = b.source, .data = data, .count = b.count, .is_incomplete = b.is_incomplete, .done = b.done, .stale = b.stale });
             }
             return result;
         }
@@ -597,6 +606,11 @@ pub const Editor = struct {
         pub fn is_done(self: *const @This()) bool {
             for (self.buckets.items) |b| if (!b.done) return false;
             return true;
+        }
+
+        pub fn has_incomplete(self: *const @This()) bool {
+            for (self.buckets.items) |b| if (b.is_incomplete) return true;
+            return false;
         }
 
         pub fn is_empty(self: *const @This()) bool {
@@ -660,6 +674,20 @@ pub const Editor = struct {
             errdefer state.deinit(allocator);
             _ = try state.add_bucket(allocator, .lsp);
             self.pending = .{ .token = token, .state = state };
+        }
+
+        pub fn start_refine(self: *@This(), allocator: std.mem.Allocator, token: u32, row: usize, col: usize, shown: *const CompletionState) error{OutOfMemory}!void {
+            self.deinit(allocator);
+            var state = try shown.clone(allocator);
+            errdefer state.deinit(allocator);
+            state.row = row;
+            state.col = col;
+            for (state.buckets.items) |*b| if (b.is_incomplete) {
+                b.is_incomplete = false;
+                b.done = false;
+                b.stale = true;
+            };
+            self.pending = .{ .token = token, .state = state, .shown = true };
         }
 
         pub fn get(self: *@This(), token: u32) ?*CompletionState {
@@ -8856,18 +8884,13 @@ pub const Editor = struct {
         try self.completions_request.start(self.allocator, token, cursor.row, cursor.col);
         if (tui.config().completion_info_mode == .panel) if (!mv.is_any_panel_view_showing())
             self.clamp_offset(mv.get_panel_height(), ctx.now);
-        self.send_provider_requests(mv, token, &source_location, ctx) catch |e| {
+        var trigger_char: []const u8 = "";
+        const triggered = (ctx.args.match(.{tp.extract(&trigger_char)}) catch false) and trigger_char.len == 1;
+        self.send_provider_requests(mv, token, &source_location, if (triggered) .trigger_character else .invoked, if (triggered) trigger_char[0] else null) catch |e| {
             self.end_completion_request();
             return e;
         };
-        if (self.completions_request.is_pending()) |state| if (state.buckets.items.len > 1) {
-            self.completions_timer = tp.self_pid().delay_send_cancellable(
-                self.allocator,
-                "editor.completions_timer",
-                CompletionProviders.timeout_us,
-                .{ "cmd", "completion_timeout", .{token} },
-            ) catch null;
-        };
+        self.start_completions_timer(token);
         project_manager.completion(source_location, token) catch |e| {
             self.end_completion_request();
             return e;
@@ -8875,36 +8898,85 @@ pub const Editor = struct {
     }
     pub const completion_meta: Meta = .{ .description = "Language: Show completions at cursor" };
 
-    fn send_provider_requests(self: *Self, mv: anytype, token: u32, source_location: *const project_manager.SourceLocation, ctx: Context) error{OutOfMemory}!void {
-        const providers = &mv.completion_providers;
-        if (providers.providers.items.len == 0) return;
-        const buffer = self.buffer orelse return;
-        const state = self.completions_request.get(token) orelse return;
-        var trigger_char: []const u8 = "";
-        const triggered = (ctx.args.match(.{tp.extract(&trigger_char)}) catch false) and trigger_char.len == 1;
+    pub fn refine_completions(self: *Self) !bool {
+        if (!self.completions.has_incomplete()) return false;
+        if (self.completions_request.is_pending() != null) {
+            self.completions_refine_pending = true;
+            return true;
+        }
+        const mv = tui.mainview() orelse return false;
+        const cursor = self.get_primary().cursor;
+        const source_location = try self.primary_cursor_source_location() orelse return false;
+        const token = CompletionRequest.next_token(&last_completion_token);
+        try self.completions_request.start_refine(self.allocator, token, cursor.row, cursor.col, &self.completions);
+        const state = self.completions_request.get(token) orelse return false;
+        var ask_lsp = false;
+        if (try self.provider_request(token, &source_location, .incomplete, null)) |request| {
+            defer self.allocator.free(request.prefix);
+            for (state.buckets.items) |*b| if (b.stale) switch (b.source) {
+                .lsp => ask_lsp = true,
+                .provider => |id| if (!mv.completion_providers.send_request_to(id, &request)) {
+                    b.stale = false;
+                    b.done = true;
+                },
+                .pushed => {},
+            };
+        }
+        self.start_completions_timer(token);
+        if (ask_lsp) project_manager.completion(source_location, token) catch |e| {
+            self.end_completion_request();
+            return e;
+        };
+        return true;
+    }
+
+    fn provider_request(self: *Self, token: u32, source_location: *const project_manager.SourceLocation, trigger_kind: CompletionProviders.TriggerKind, trigger_char: ?u8) error{OutOfMemory}!?CompletionProviders.Request {
+        const buffer = self.buffer orelse return null;
         const prefix = self.get_selection(self.guest_completion_range(.insert), self.allocator) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.Stop => return,
+            error.Stop => return null,
         };
-        defer self.allocator.free(prefix);
-        const request: CompletionProviders.Request = .{
+        return .{
             .token = token,
             .buffer_id = buffer.id,
             .file_path = source_location.src.path,
             .file_type = if (self.file_type) |ft| ft.name else file_type_config.default.name,
             .line = source_location.src.line,
             .character = source_location.src.column,
-            .trigger_kind = if (triggered) .trigger_character else .invoked,
-            .trigger_char = if (triggered) trigger_char[0] else null,
+            .trigger_kind = trigger_kind,
+            .trigger_char = trigger_char,
             .prefix = prefix,
         };
+    }
+
+    fn send_provider_requests(self: *Self, mv: anytype, token: u32, source_location: *const project_manager.SourceLocation, trigger_kind: CompletionProviders.TriggerKind, trigger_char: ?u8) error{OutOfMemory}!void {
+        const providers = &mv.completion_providers;
+        if (providers.providers.items.len == 0) return;
+        const state = self.completions_request.get(token) orelse return;
+        const request = try self.provider_request(token, source_location, trigger_kind, trigger_char) orelse return;
+        defer self.allocator.free(request.prefix);
         providers.send_request(&request);
         for (providers.providers.items) |*provider| if (CompletionProviders.wants(provider, &request)) {
             _ = try state.add_bucket(self.allocator, .{ .provider = provider.id });
         };
     }
 
+    fn start_completions_timer(self: *Self, token: u32) void {
+        const state = self.completions_request.get(token) orelse return;
+        for (state.buckets.items) |b| switch (b.source) {
+            .provider => if (!b.done) break,
+            else => {},
+        } else return;
+        self.completions_timer = tp.self_pid().delay_send_cancellable(
+            self.allocator,
+            "editor.completions_timer",
+            CompletionProviders.timeout_us,
+            .{ "cmd", "completion_timeout", .{token} },
+        ) catch null;
+    }
+
     fn end_completion_request(self: *Self) void {
+        self.completions_refine_pending = false;
         self.stop_completions_timer();
         const pending = self.completions_request.pending orelse return;
         if (tui.mainview()) |mv| for (pending.state.buckets.items) |b| switch (b.source) {
@@ -9579,6 +9651,7 @@ pub const Editor = struct {
         const bucket = request.bucket(.lsp) orelse return;
         request.row = row;
         request.col = col;
+        bucket.refill();
         try bucket.data.appendSlice(self.allocator, msg.buf);
         bucket.is_incomplete = is_incomplete;
     }
@@ -9594,6 +9667,7 @@ pub const Editor = struct {
     pub fn add_completion_done(self: *Self, token: u32) void {
         const request = self.completions_request.get(token) orelse return;
         const bucket = request.bucket(.lsp) orelse return;
+        bucket.refill();
         bucket.done = true;
     }
 
@@ -9601,8 +9675,10 @@ pub const Editor = struct {
         const request = self.completions_request.get(token) orelse return;
         const bucket = request.bucket(.{ .provider = id }) orelse return error.CompletionProviderNotRequested;
         if (bucket.done) return error.CompletionProviderAlreadyFinal;
+        bucket.refill();
         bucket.count += try write_completion_items(self.allocator, &bucket.data, items, bucket.count, self.file_path orelse "", request.row, request.col);
-        bucket.done = progress == .final;
+        bucket.done = progress != .more;
+        bucket.is_incomplete = progress == .incomplete;
     }
 
     pub fn completion_provider_exited(self: *Self, id: CompletionProviders.Id) ?u32 {
@@ -9637,9 +9713,15 @@ pub const Editor = struct {
             open_completions = false;
         }
 
-        if (self.completions_refresh_pending and self.completions_request.is_pending() == null) {
-            self.completions_refresh_pending = false;
-            try self.completion(.empty_from(ctx));
+        if (self.completions_request.is_pending() == null) {
+            if (self.completions_refresh_pending) {
+                self.completions_refresh_pending = false;
+                self.completions_refine_pending = false;
+                try self.completion(.empty_from(ctx));
+            } else if (self.completions_refine_pending) {
+                self.completions_refine_pending = false;
+                _ = try self.refine_completions();
+            }
         }
         return open_completions;
     }
@@ -10206,6 +10288,7 @@ pub const Editor = struct {
     pub const test_internal = struct {
         pub const compute_jump_labels = private.compute_jump_labels;
         pub const CompletionRequest = private.CompletionRequest;
+        pub const CompletionState = private.CompletionState;
 
         pub const CurSelsInserter = struct {
             cursels: []?CurSel,

@@ -1,6 +1,7 @@
 const std = @import("std");
 
 const CompletionRequest = @import("tui").exports.editor.Editor.test_internal.CompletionRequest;
+const CompletionState = @import("tui").exports.editor.Editor.test_internal.CompletionState;
 
 const a = std.testing.allocator;
 
@@ -177,4 +178,48 @@ test "publish of a request that is done at once is new" {
     defer result.deinit(a);
     try std.testing.expectEqual(.new, kind);
     try std.testing.expect(request.is_pending() == null);
+}
+
+test "a refine request asks only the incomplete sources and keeps their items until they answer" {
+    var shown: CompletionState = .{};
+    defer shown.deinit(a);
+    const lsp = try shown.add_bucket(a, .lsp);
+    try lsp.data.appendSlice(a, "lsp");
+    lsp.done = true;
+    const provider = try shown.add_bucket(a, .{ .provider = 3 });
+    try provider.data.appendSlice(a, "old");
+    provider.done = true;
+    provider.is_incomplete = true;
+    try std.testing.expect(shown.has_incomplete());
+
+    var request: CompletionRequest = .{};
+    defer request.deinit(a);
+    try request.start_refine(a, 2, 1, 4, &shown);
+    try std.testing.expect(request.is_shown());
+    const state = request.get(2) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(usize, 4), state.col);
+    try std.testing.expect(!state.has_incomplete());
+    try std.testing.expect(!state.is_done());
+    const kept = state.bucket(.lsp) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(kept.done and !kept.stale);
+    const stale = state.bucket(.{ .provider = 3 }) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(stale.stale and !stale.done);
+
+    {
+        var partial, const kind = try request.publish(a, 2) orelse return error.TestUnexpectedResult;
+        defer partial.deinit(a);
+        try std.testing.expectEqual(.merge, kind);
+        const items = try partial.dupe_items(a);
+        defer a.free(items);
+        try std.testing.expectEqualStrings("lspold", items);
+    }
+
+    stale.refill();
+    try stale.data.appendSlice(a, "new");
+    stale.done = true;
+    var final, _ = try request.publish(a, 2) orelse return error.TestUnexpectedResult;
+    defer final.deinit(a);
+    const items = try final.dupe_items(a);
+    defer a.free(items);
+    try std.testing.expectEqualStrings("lspnew", items);
 }

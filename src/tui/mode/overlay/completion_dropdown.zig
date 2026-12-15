@@ -160,15 +160,19 @@ fn maybe_update_query(self: *Type, cursor: Buffer.Cursor) error{OutOfMemory}!voi
         else => |e_| return e_,
     };
     defer self.allocator.free(query);
-    if (self.value.last_query) |last| {
-        if (!std.mem.eql(u8, query, last))
-            try update_query_text(self, cursor);
-    } else try update_query_text(self, cursor);
-
-    if (self.match_count == 0) {
-        const cmd = if (self.value.editor.completions.is_pushed()) "palette_menu_cancel" else "completion";
-        tp.self_pid().send(.{ "cmd", cmd }) catch |e| self.logger.err(module_name, e);
+    const changed = if (self.value.last_query) |last| !std.mem.eql(u8, query, last) else true;
+    if (changed) {
+        try update_query_text(self, cursor);
+        _ = self.value.editor.refine_completions() catch |e| self.logger.err(module_name, e);
     }
+    no_matches(self);
+}
+
+fn no_matches(self: *Type) void {
+    if (self.match_count > 0) return;
+    if (self.value.editor.completions.has_incomplete()) return;
+    const cmd = if (self.value.editor.completions.is_pushed()) "palette_menu_cancel" else "completion";
+    tp.self_pid().send(.{ "cmd", cmd }) catch |e| self.logger.err(module_name, e);
 }
 
 fn update_query_text(self: *Type, cursor: ed.Cursor) error{OutOfMemory}!void {
@@ -550,7 +554,10 @@ const cmds = struct {
         clear_entries(self);
         self.longest_hint = try load_entries(self);
         try update_query_text(self, self.value.editor.get_primary().cursor);
-        if (kind == .merge) if (selected) |item| select_item(self, item);
+        if (kind == .merge) {
+            if (selected) |item| select_item(self, item);
+            if (self.value.editor.completions_request.is_pending() == null) no_matches(self);
+        }
     }
     pub const update_completion_meta: Meta = .{ .arguments = &.{.string} };
 
