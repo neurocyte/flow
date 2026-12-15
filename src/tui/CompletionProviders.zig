@@ -219,6 +219,11 @@ pub fn send_request_to(self: *Self, id: Id, request: *const Request) bool {
     return true;
 }
 
+pub fn send_accepted(self: *Self, token: u32, id: Id, index: usize, label: []const u8) void {
+    const provider = self.get(id) orelse return;
+    _ = provider.reply.send(.{ "completion_accepted", token, index, label });
+}
+
 pub fn send_cancel(self: *Self, token: u32, id: Id) void {
     const provider = self.get(id) orelse return;
     _ = provider.reply.send(.{ "completion_cancel", token });

@@ -2,6 +2,8 @@ const std = @import("std");
 
 const CompletionRequest = @import("tui").exports.editor.Editor.test_internal.CompletionRequest;
 const CompletionState = @import("tui").exports.editor.Editor.test_internal.CompletionState;
+const CompletionItemSource = @import("tui").exports.editor.Editor.test_internal.CompletionItemSource;
+const cbor = @import("cbor");
 
 const a = std.testing.allocator;
 
@@ -222,4 +224,12 @@ test "a refine request asks only the incomplete sources and keeps their items un
     const items = try final.dupe_items(a);
     defer a.free(items);
     try std.testing.expectEqualStrings("lspnew", items);
+}
+
+test "the resolve value of an item names its source" {
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqual(CompletionItemSource{ .pushed = 4 }, CompletionItemSource.of(.{ .bytes = cbor.fmt(&buf, 4) }));
+    try std.testing.expectEqual(CompletionItemSource{ .provider = .{ .id = 3, .index = 7 } }, CompletionItemSource.of(.{ .bytes = cbor.fmt(&buf, .{ 3, 7 }) }));
+    try std.testing.expectEqual(CompletionItemSource.lsp, CompletionItemSource.of(.{ .bytes = cbor.fmt(&buf, .{ .label = "x", .data = 1 }) }));
+    try std.testing.expectEqual(CompletionItemSource.lsp, CompletionItemSource.of(.empty));
 }

@@ -551,6 +551,21 @@ pub const Editor = struct {
     pub const CompletionSource = union(enum) { lsp, pushed, provider: CompletionProviders.Id };
     pub const CompletionUpdate = enum { new, merge };
 
+    pub const CompletionItemSource = union(enum) {
+        lsp,
+        pushed: usize,
+        provider: struct { id: CompletionProviders.Id, index: usize },
+
+        pub fn of(item: cbor.Raw) CompletionItemSource {
+            var index: usize = 0;
+            if (cbor.match(item.bytes, cbor.extract(&index)) catch false) return .{ .pushed = index };
+            var id: CompletionProviders.Id = 0;
+            if (cbor.match(item.bytes, .{ cbor.extract(&id), cbor.extract(&index) }) catch false)
+                return .{ .provider = .{ .id = id, .index = index } };
+            return .lsp;
+        }
+    };
+
     const CompletionBucket = struct {
         source: CompletionSource,
         data: std.ArrayList(u8) = .empty,
@@ -7272,7 +7287,7 @@ pub const Editor = struct {
     }
 
     pub fn resolve_completion(self: *Self, item: cbor.Raw, text_edits: cbor.Raw) void {
-        if (self.completions.is_pushed()) return;
+        if (CompletionItemSource.of(item) != .lsp) return;
         const token: u32 = @max(1, @as(u32, @truncate(std.hash.Wyhash.hash(0, item.bytes))));
         if (self.completion_resolve.token == token) return;
         self.reset_completion_resolve();
@@ -9676,7 +9691,7 @@ pub const Editor = struct {
         const bucket = request.bucket(.{ .provider = id }) orelse return error.CompletionProviderNotRequested;
         if (bucket.done) return error.CompletionProviderAlreadyFinal;
         bucket.refill();
-        bucket.count += try write_completion_items(self.allocator, &bucket.data, items, bucket.count, self.file_path orelse "", request.row, request.col);
+        bucket.count += try write_completion_items(self.allocator, &bucket.data, token, bucket.source, items, bucket.count, self.file_path orelse "", request.row, request.col);
         bucket.done = progress != .more;
         bucket.is_incomplete = progress == .incomplete;
     }
@@ -9726,13 +9741,18 @@ pub const Editor = struct {
         return open_completions;
     }
 
-    pub fn completion_accepted(self: *Self, item: cbor.Raw, label: []const u8) void {
-        const reply = self.completions_reply orelse return;
-        var index: usize = undefined;
-        if (!(cbor.match(item.bytes, cbor.extract(&index)) catch false)) return self.cancel_completions_reply();
-        self.completions_reply = null;
-        _ = reply.send(.{ "completion", "accepted", index, label });
-        _ = reply.send("ok");
+    pub fn completion_accepted(self: *Self, token: u32, item: cbor.Raw, label: []const u8) void {
+        switch (CompletionItemSource.of(item)) {
+            .provider => |provider| if (tui.mainview()) |mv|
+                mv.completion_providers.send_accepted(token, provider.id, provider.index, label),
+            .pushed => |index| if (self.completions_reply) |reply| {
+                self.completions_reply = null;
+                _ = reply.send(.{ "completion", "accepted", index, label });
+                _ = reply.send("ok");
+            },
+            .lsp => {},
+        }
+        self.cancel_completions_reply();
     }
 
     pub fn completion_closed(self: *Self) void {
@@ -9784,7 +9804,7 @@ pub const Editor = struct {
         errdefer completions.deinit(self.allocator);
         const bucket = try completions.add_bucket(self.allocator, .pushed);
         bucket.done = true;
-        bucket.count = try write_completion_items(self.allocator, &bucket.data, items, 0, self.file_path orelse "", cursor.row, cursor.col);
+        bucket.count = try write_completion_items(self.allocator, &bucket.data, 0, bucket.source, items, 0, self.file_path orelse "", cursor.row, cursor.col);
 
         self.end_completion_request();
         self.completions_refresh_pending = false;
@@ -9799,7 +9819,7 @@ pub const Editor = struct {
         if (open_overlay) try @import("mainview.zig").open_completions(style, ctx);
     }
 
-    fn write_completion_items(allocator: std.mem.Allocator, data: *std.ArrayList(u8), items: cbor.Raw, first_index: usize, file_path: []const u8, row: usize, col: usize) !usize {
+    fn write_completion_items(allocator: std.mem.Allocator, data: *std.ArrayList(u8), token: u32, source: CompletionSource, items: cbor.Raw, first_index: usize, file_path: []const u8, row: usize, col: usize) !usize {
         var writer: std.Io.Writer.Allocating = .fromArrayList(allocator, data);
         defer data.* = writer.toArrayList();
         var iter = items.bytes;
@@ -9807,10 +9827,14 @@ pub const Editor = struct {
         for (first_index..first_index + count) |index| {
             var item: cbor.Raw = .empty;
             if (!try cbor.matchValue(&iter, cbor.extract(&item))) return error.InvalidCompletionItems;
-            var index_buf: [9]u8 = undefined;
+            var resolve_buf: [32]u8 = undefined;
+            const resolve_item: cbor.Raw = .{ .bytes = switch (source) {
+                .provider => |id| cbor.fmt(&resolve_buf, .{ id, index }),
+                else => cbor.fmt(&resolve_buf, index),
+            } };
             var sort_text_buf: [20]u8 = undefined;
             const sort_text = std.fmt.bufPrint(&sort_text_buf, "{d:0>10}", .{index}) catch unreachable;
-            try lsp_types.write_completion_item(&writer.writer, 0, file_path, row, col, false, item, .{ .bytes = cbor.fmt(&index_buf, index) }, sort_text);
+            try lsp_types.write_completion_item(&writer.writer, token, file_path, row, col, false, item, resolve_item, sort_text);
         }
         return count;
     }
@@ -10289,6 +10313,7 @@ pub const Editor = struct {
         pub const compute_jump_labels = private.compute_jump_labels;
         pub const CompletionRequest = private.CompletionRequest;
         pub const CompletionState = private.CompletionState;
+        pub const CompletionItemSource = private.CompletionItemSource;
 
         pub const CurSelsInserter = struct {
             cursels: []?CurSel,

@@ -172,7 +172,7 @@ fn select(list_box: **Type.ListBoxType, button: *Type.ButtonType, _: Type.Pos) v
         values.label;
     const ctx: command.Context = .empty();
     editor.insert_completion_at_cursor(text, values.insertTextFormat, values.additionalTextEdits, values.item, ctx.now) catch |e| list_box.*.opts.ctx.logger.err(module_name, e);
-    editor.completion_accepted(values.item, values.label);
+    editor.completion_accepted(values.token, values.item, values.label);
     const mv = tui.mainview() orelse return;
     mv.cancel_info_content() catch {};
     tp.self_pid().send(.{ "cmd", "exit_overlay_mode" }) catch |e| list_box.*.opts.ctx.logger.err(module_name, e);

@@ -275,6 +275,7 @@ pub fn after_resize(self: *Type) void {
 }
 
 pub const Values = struct {
+    token: u32,
     label: []const u8,
     sort_text: []const u8,
     kind: CompletionItemKind,
@@ -293,6 +294,7 @@ pub const Values = struct {
 };
 
 pub fn get_values(item_cbor: cbor.Raw) Values {
+    var token: u32 = 0;
     var label_: []const u8 = "";
     var label_detail: []const u8 = "";
     var label_description: []const u8 = "";
@@ -309,7 +311,7 @@ pub fn get_values(item_cbor: cbor.Raw) Values {
     var additionalTextEdits: cbor.Raw = .empty;
     var item: cbor.Raw = .empty;
     _ = cbor.match(item_cbor.bytes, .{
-        cbor.any, // token
+        cbor.extract(&token), // token
         cbor.any, // file_path
         cbor.any, // row
         cbor.any, // col
@@ -331,6 +333,7 @@ pub fn get_values(item_cbor: cbor.Raw) Values {
         cbor.extract(&item),
     }) catch false;
     return .{
+        .token = token,
         .label = label_,
         .sort_text = sort_text,
         .kind = @fromBackingInt(@intCast(kind)),
@@ -432,7 +435,7 @@ fn select(list_box: **Type.ListBoxType, button: *Type.ButtonType, _: Type.Pos) v
         values.label;
     const ctx: command.Context = .empty();
     self.value.editor.insert_completion(sel, text, values.insertTextFormat, values.additionalTextEdits, values.item, ctx.now) catch |e| list_box.*.opts.ctx.logger.err(module_name, e);
-    self.value.editor.completion_accepted(values.item, values.label);
+    self.value.editor.completion_accepted(values.token, values.item, values.label);
     const mv = tui.mainview() orelse return;
     mv.cancel_info_content() catch {};
     tp.self_pid().send(.{ "cmd", "exit_overlay_mode" }) catch |e| self.logger.err(module_name, e);
