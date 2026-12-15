@@ -3344,7 +3344,6 @@ const cmds = struct {
         defer actor.deinit();
         try actor.link();
         try reply.send(.{ "completion_provider", id }).check();
-        ctx.set_async_response();
     }
     pub const register_completion_provider_meta: Meta = .{
         .description = "Register a remote completion provider",
