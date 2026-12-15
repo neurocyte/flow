@@ -437,7 +437,10 @@ fn renderFromFace(
     const buf_h: i32 = @intCast(cell_size.y);
 
     const has_color_face = self.allow_color_glyphs and ftHasColor(face);
-    const constrained = constraint.doesAnything() and !has_color_face;
+    const overflows = !has_color_face and split == .single and !constraint.doesAnything() and
+        glyphOverflowsCell(face, codepoint, cell_size.x);
+    const effective_constraint: glyph_constraint.Constraint = if (overflows) .{ .size = .fit } else constraint;
+    const constrained = effective_constraint.doesAnything() and !has_color_face;
 
     const hint_flags: c_long = switch (self.hinting) {
         .none => c.FT_LOAD_NO_HINTING,
@@ -464,7 +467,7 @@ fn renderFromFace(
     }
 
     if (constrained and face.*.glyph.*.outline.n_points > 0)
-        applyConstraintOutline(&face.*.glyph.*.outline, constraint, metrics, constraint_width, @intCast(cell_size.y), cell_ascent_px);
+        applyConstraintOutline(&face.*.glyph.*.outline, effective_constraint, metrics, constraint_width, @intCast(cell_size.y), cell_ascent_px);
 
     const render_mode: c.FT_Render_Mode = if (self.hinting == .mono and !has_color_face)
         c.FT_RENDER_MODE_MONO
@@ -501,6 +504,12 @@ fn renderFromFace(
     const base_x: i32 = center_offset + off_x;
     blit.alphaPitched(staging_buf, buf_w, buf_h, bm.buffer, pitch, gw, @intCast(bm.rows), base_x, off_y, is_mono);
     return .{ .format = .alpha };
+}
+
+fn glyphOverflowsCell(face: c.FT_Face, codepoint: u21, cell_w: u16) bool {
+    if (c.FT_Load_Char(face, codepoint, c.FT_LOAD_NO_HINTING | c.FT_LOAD_NO_BITMAP) != 0) return false;
+    const adv: i64 = face.*.glyph.*.advance.x;
+    return adv * 10 > @as(i64, cell_w) * 64 * 12;
 }
 
 fn applyConstraintOutline(
