@@ -387,24 +387,20 @@ const Position = struct { line: usize, character: usize };
 const PendingButton = Button.Options(void).ButtonType;
 
 pub fn update_pending_header(self: anytype, editor: *ed.Editor, first: usize) error{OutOfMemory}!void {
-    var text: std.ArrayList(u8) = .empty;
-    defer text.deinit(self.allocator);
-    if (editor.completions_request.is_pending()) |state| for (state.buckets.items) |b| if (!b.done) {
-        if (text.items.len > 0) try text.appendSlice(self.allocator, "\u{00A0}");
-        try text.appendSlice(self.allocator, b.source.tag());
-    };
+    const tags = try editor.completion_pending_tags(self.allocator);
+    defer self.allocator.free(tags);
     const header = if (self.list_box.header_count > first)
         self.list_box.list.widgets.items[first].widget.dynamic_cast(PendingButton)
     else
         null;
-    if (text.items.len == 0) {
+    if (tags.len == 0) {
         if (header != null) self.list_box.remove_header(first);
         return;
     }
-    if (header) |button| return button.update_label(text.items);
+    if (header) |button| return button.update_label(tags);
     const button = try Button.create_widget(void, self.allocator, self.list_box.list.parent, .{
         .ctx = {},
-        .label = text.items,
+        .label = tags,
         .on_layout = on_layout_pending,
         .on_render = on_render_pending,
     });
@@ -638,6 +634,12 @@ const cmds = struct {
         }
     }
     pub const update_completion_meta: Meta = .{ .arguments = &.{.string} };
+
+    pub fn update_completion_pending(self: *Type, _: Ctx) Result {
+        try update_pending_header(self, self.value.editor, 0);
+        self.refresh_rows();
+    }
+    pub const update_completion_pending_meta: Meta = .{};
 
     pub fn completion_overlay_cancel(self: *Type, ctx: Ctx) Result {
         try cancel(self, ctx);

@@ -1087,6 +1087,9 @@ fn receive_safe(self: *Self, from: tp.pid_ref, m: tp.message) !void {
         return;
     }
 
+    if (try m.match(.{ "completion_pending", tp.more }))
+        return;
+
     return tp.unexpected(m);
 }
 

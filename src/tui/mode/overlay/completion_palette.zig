@@ -240,4 +240,10 @@ const cmds = struct {
         if (kind == .merge) if (selected) |item| select_item(palette, item);
     }
     pub const update_completion_meta: Meta = .{ .arguments = &.{.string} };
+
+    pub fn update_completion_pending(palette: *Type, _: Ctx) Result {
+        try update_pending_header(palette, tui.get_active_editor() orelse return, 1);
+        palette.refresh_rows();
+    }
+    pub const update_completion_pending_meta: Meta = .{};
 };

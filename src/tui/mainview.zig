@@ -3383,6 +3383,15 @@ const cmds = struct {
     }
     pub const completion_timeout_meta: Meta = .{ .arguments = &.{.integer} };
 
+    pub fn completion_indicator(self: *Self, ctx: Ctx) Result {
+        var token: u32 = 0;
+        if (!try ctx.args.match(.{tp.extract(&token)}))
+            return error.InvalidCompletionIndicatorArgument;
+        const editor = self.get_editor_for_completion(token) orelse return;
+        editor.completion_indicator(token);
+    }
+    pub const completion_indicator_meta: Meta = .{ .arguments = &.{.integer} };
+
     /// ["completion_provider", id, name, tag, file_types, trigger_chars, priority] for each registration
     pub fn get_completion_providers(self: *Self, ctx: Ctx) Result {
         const reply = ctx.reply orelse return;

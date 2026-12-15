@@ -401,6 +401,10 @@ pub fn Create(options: type) type {
             self.fill_rows() catch {};
         }
 
+        pub fn refresh_rows(self: *Self) void {
+            self.fill_rows() catch {};
+        }
+
         pub fn select_match(self: *Self, idx: usize) void {
             self.select_index(idx, .jump);
         }

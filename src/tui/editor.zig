@@ -508,6 +508,8 @@ pub const Editor = struct {
     completions_refresh_pending: bool = false,
     completions_refine_pending: bool = false,
     completions_timer: ?tp.Cancellable = null,
+    completions_indicator_timer: ?tp.Cancellable = null,
+    completions_pending_sent: enum { none, tags } = .none,
     code_actions: struct {
         token: u32 = 0,
         root: usize = 0,
@@ -574,6 +576,8 @@ pub const Editor = struct {
         }
     };
     pub const CompletionUpdate = enum { new, merge };
+    pub const CompletionIndicator = enum { delayed, visible };
+    const completion_indicator_delay_us = 500 * std.time.us_per_ms;
 
     pub const CompletionItemSource = union(enum) {
         lsp,
@@ -713,7 +717,7 @@ pub const Editor = struct {
     var last_completion_token: u32 = 0;
 
     const CompletionRequest = struct {
-        pending: ?struct { token: u32, state: CompletionState, shown: bool = false } = null,
+        pending: ?struct { token: u32, state: CompletionState, shown: bool = false, indicator: CompletionIndicator = .delayed } = null,
 
         pub fn next_token(last: *u32) u32 {
             last.* +%= 1;
@@ -8939,6 +8943,7 @@ pub const Editor = struct {
         const source_location = try self.primary_cursor_source_location() orelse return;
         const token = CompletionRequest.next_token(&last_completion_token);
         try self.completions_request.start(self.allocator, token, cursor.row, cursor.col);
+        self.start_completions_indicator_timer(token);
         if (tui.config().completion_info_mode == .panel) if (!mv.is_any_panel_view_showing())
             self.clamp_offset(mv.get_panel_height(), ctx.now);
         var trigger_char: []const u8 = "";
@@ -8966,6 +8971,8 @@ pub const Editor = struct {
         const source_location = try self.primary_cursor_source_location() orelse return false;
         const token = CompletionRequest.next_token(&last_completion_token);
         try self.completions_request.start_refine(self.allocator, token, cursor.row, cursor.col, &self.completions);
+        self.start_completions_indicator_timer(token);
+        self.notify_completion_pending();
         const state = self.completions_request.get(token) orelse return false;
         var ask_lsp = false;
         if (try self.provider_request(token, &source_location, .incomplete, null)) |request| {
@@ -9035,12 +9042,61 @@ pub const Editor = struct {
     fn end_completion_request(self: *Self) void {
         self.completions_refine_pending = false;
         self.stop_completions_timer();
+        self.stop_completions_indicator_timer();
+        defer self.notify_completion_pending();
         const pending = self.completions_request.pending orelse return;
         if (tui.mainview()) |mv| for (pending.state.buckets.items) |b| switch (b.source) {
             .provider => |id| if (!b.done) mv.completion_providers.send_cancel(pending.token, id),
             else => {},
         };
         self.completions_request.deinit(self.allocator);
+    }
+
+    fn start_completions_indicator_timer(self: *Self, token: u32) void {
+        self.stop_completions_indicator_timer();
+        self.completions_indicator_timer = tp.self_pid().delay_send_cancellable(
+            self.allocator,
+            "editor.completions_indicator_timer",
+            completion_indicator_delay_us,
+            .{ "cmd", "completion_indicator", .{token} },
+        ) catch null;
+    }
+
+    fn stop_completions_indicator_timer(self: *Self) void {
+        var timer = self.completions_indicator_timer orelse return;
+        self.completions_indicator_timer = null;
+        timer.cancel() catch {};
+        timer.deinit();
+    }
+
+    pub fn completion_indicator(self: *Self, token: u32) void {
+        self.stop_completions_indicator_timer();
+        const pending = if (self.completions_request.pending) |*p| p else return;
+        if (pending.token != token) return;
+        pending.indicator = .visible;
+        self.notify_completion_pending();
+    }
+
+    pub fn completion_pending_tags(self: *const Self, allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
+        var text: std.ArrayList(u8) = .empty;
+        errdefer text.deinit(allocator);
+        if (self.completions_request.pending) |pending| if (pending.indicator == .visible) {
+            for (pending.state.buckets.items) |b| if (!b.done) {
+                if (text.items.len > 0) try text.appendSlice(allocator, "\u{00A0}");
+                try text.appendSlice(allocator, b.source.tag());
+            };
+        };
+        return text.toOwnedSlice(allocator);
+    }
+
+    fn notify_completion_pending(self: *Self) void {
+        const tags = self.completion_pending_tags(self.allocator) catch return;
+        defer self.allocator.free(tags);
+        if (tags.len == 0 and self.completions_pending_sent == .none) return;
+        self.completions_pending_sent = if (tags.len == 0) .none else .tags;
+        tp.self_pid().send(.{ "completion_pending", tags }) catch {};
+        if (command.get_id("update_completion_pending")) |cmd_id|
+            tp.self_pid().send(.{ "cmd", cmd_id, .{} }) catch {};
     }
 
     fn stop_completions_timer(self: *Self) void {
@@ -9746,8 +9802,12 @@ pub const Editor = struct {
     }
 
     pub fn publish_completions(self: *Self, token: u32, ctx: Context) anyerror!bool {
+        defer self.notify_completion_pending();
         const completions, const kind = try self.completions_request.publish(self.allocator, token) orelse return false;
-        if (!self.completions_request.owns(token)) self.stop_completions_timer();
+        if (!self.completions_request.owns(token)) {
+            self.stop_completions_timer();
+            self.stop_completions_indicator_timer();
+        }
         return self.set_completions(completions, kind, ctx);
     }
 
