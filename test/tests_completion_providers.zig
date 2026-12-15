@@ -93,8 +93,8 @@ test "an actor exit ends only the registration of that actor" {
     defer providers.deinit(a);
     const kept = try register(&providers, 1, .{ .name = "kept", .tag = "k" });
     const gone = try register(&providers, 2, .{ .name = "gone", .tag = "g" });
-    try std.testing.expect(providers.actor_exited(a, @fromBackingInt(2)));
-    try std.testing.expect(!providers.actor_exited(a, @fromBackingInt(2)));
+    try std.testing.expectEqual(@as(?CompletionProviders.Id, gone), providers.actor_exited(a, @fromBackingInt(2)));
+    try std.testing.expectEqual(@as(?CompletionProviders.Id, null), providers.actor_exited(a, @fromBackingInt(2)));
     try std.testing.expect(providers.get(kept) != null);
     try std.testing.expect(providers.get(gone) == null);
 }

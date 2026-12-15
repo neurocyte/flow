@@ -261,7 +261,7 @@ fn invalid_completion_item_field(field: []const u8) error{InvalidCompletionItemF
 
 /// Writes an LSP CompletionItem as the arguments of the editor's add_completion message.
 /// resolve_item is stored for completionItem/resolve and default_sort_text replaces a missing sortText.
-pub fn write_completion_item(writer: *std.Io.Writer, token: u32, file_path: []const u8, row: usize, col: usize, is_incomplete: bool, item: []const u8, resolve_item: cbor.Raw, default_sort_text: []const u8) CompletionItemError!void {
+pub fn write_completion_item(writer: *std.Io.Writer, token: u32, file_path: []const u8, row: usize, col: usize, is_incomplete: bool, item: cbor.Raw, resolve_item: cbor.Raw, default_sort_text: []const u8) CompletionItemError!void {
     var label: []const u8 = "";
     var label_detail: []const u8 = "";
     var label_description: []const u8 = "";
@@ -276,7 +276,7 @@ pub fn write_completion_item(writer: *std.Io.Writer, token: u32, file_path: []co
     var additionalTextEdits: std.Io.Writer.Allocating = .init(std.heap.c_allocator);
     defer additionalTextEdits.deinit();
 
-    var iter = item;
+    var iter = item.bytes;
     var len = cbor.decodeMapHeader(&iter) catch return error.InvalidCompletionItem;
     while (len > 0) : (len -= 1) {
         var field_name: []const u8 = undefined;

@@ -37,6 +37,8 @@ pub const Provider = struct {
 
 pub const TriggerKind = enum { invoked, trigger_character };
 
+pub const Progress = enum { more, final };
+
 pub const Request = struct {
     token: u32,
     buffer_id: Buffer.Id,
@@ -163,10 +165,11 @@ fn find_actor(self: *const Self, actor: tp.piid) ?usize {
     return null;
 }
 
-/// ends the registration of an actor that exited, returns whether it had one
-pub fn actor_exited(self: *Self, allocator: std.mem.Allocator, actor: tp.piid) bool {
-    self.remove_at(allocator, self.find_actor(actor) orelse return false);
-    return true;
+pub fn actor_exited(self: *Self, allocator: std.mem.Allocator, actor: tp.piid) ?Id {
+    const i = self.find_actor(actor) orelse return null;
+    const id = self.providers.items[i].id;
+    self.remove_at(allocator, i);
+    return id;
 }
 
 pub fn remove(self: *Self, allocator: std.mem.Allocator, id: Id) void {
@@ -186,20 +189,14 @@ pub fn wants(provider: *const Provider, request: *const Request) bool {
     };
 }
 
-pub fn send_request(self: *Self, allocator: std.mem.Allocator, request: Request) void {
+pub fn send_request(self: *const Self, request: *const Request) void {
     var trigger_char_buf: [1]u8 = undefined;
     const trigger_char: ?[]const u8 = if (request.trigger_char) |c| blk: {
         trigger_char_buf[0] = c;
         break :blk &trigger_char_buf;
     } else null;
-    var i: usize = 0;
-    while (i < self.providers.items.len) {
-        const provider = &self.providers.items[i];
-        if (!wants(provider, &request)) {
-            i += 1;
-            continue;
-        }
-        switch (provider.reply.send(.{
+    for (self.providers.items) |*provider| if (wants(provider, request)) {
+        _ = provider.reply.send(.{
             "completion_request",
             request.token,
             request.buffer_id,
@@ -209,9 +206,11 @@ pub fn send_request(self: *Self, allocator: std.mem.Allocator, request: Request)
             request.trigger_kind,
             trigger_char,
             request.prefix,
-        })) {
-            .live => i += 1,
-            .dead => self.remove_at(allocator, i),
-        }
-    }
+        });
+    };
+}
+
+pub fn send_cancel(self: *Self, token: u32, id: Id) void {
+    const provider = self.get(id) orelse return;
+    _ = provider.reply.send(.{ "completion_cancel", token });
 }

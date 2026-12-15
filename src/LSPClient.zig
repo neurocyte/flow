@@ -1223,7 +1223,7 @@ pub fn send_completion_done(to: tp.pid_ref, token: u32, file_path: []const u8, r
 fn send_completion_item(to: tp.pid_ref, token: u32, file_path: []const u8, row: usize, col: usize, item: []const u8, is_incomplete: bool) CompletionItemError!void {
     var msg: std.Io.Writer.Allocating = .init(std.heap.c_allocator);
     defer msg.deinit();
-    lsp_types.write_completion_item(&msg.writer, token, file_path, row, col, is_incomplete, item, .{ .bytes = item }, "") catch |e| switch (e) {
+    lsp_types.write_completion_item(&msg.writer, token, file_path, row, col, is_incomplete, .{ .bytes = item }, .{ .bytes = item }, "") catch |e| switch (e) {
         error.InvalidCompletionItem => return,
         else => return e,
     };

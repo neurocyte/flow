@@ -890,7 +890,7 @@ fn receive_safe(self: *Self, from: tp.pid_ref, m: tp.message) !void {
         return;
     };
 
-    if (try m.match(.{ "exit", tp.more })) if (mainview()) |mv| if (mv.actor_exited(from.instance_id()))
+    if (try m.match(.{ "exit", tp.more })) if (mainview()) |mv| if (try mv.actor_exited(from.instance_id(), ctx))
         return;
 
     if (try m.match(.{ "exit", tp.more })) {

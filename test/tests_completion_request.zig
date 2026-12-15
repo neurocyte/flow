@@ -108,3 +108,29 @@ test "items iterate over all buckets in order" {
     for (expected) |item| try std.testing.expectEqualSlices(u8, item, (try iter.next()) orelse return error.TestUnexpectedResult);
     try std.testing.expect(try iter.next() == null);
 }
+
+test "a request waits for each provider bucket" {
+    var request: CompletionRequest = .{};
+    defer request.deinit(a);
+    try request.start(a, 1, 0, 0);
+    const state = request.get(1) orelse return error.TestUnexpectedResult;
+    _ = try state.add_bucket(a, .{ .provider = 3 });
+    _ = try state.add_bucket(a, .{ .provider = 4 });
+
+    (state.bucket(.lsp) orelse return error.TestUnexpectedResult).done = true;
+    try std.testing.expect(!state.is_done());
+    const three = state.bucket(.{ .provider = 3 }) orelse return error.TestUnexpectedResult;
+    try three.data.appendSlice(a, "three");
+    three.done = true;
+    try std.testing.expect(!state.is_done());
+    try std.testing.expect(state.bucket(.{ .provider = 5 }) == null);
+    (state.bucket(.{ .provider = 4 }) orelse return error.TestUnexpectedResult).done = true;
+    try std.testing.expect(state.is_done());
+    try std.testing.expect(!state.is_pushed());
+
+    var result = request.finish(1) orelse return error.TestUnexpectedResult;
+    defer result.deinit(a);
+    const items = try result.dupe_items(a);
+    defer a.free(items);
+    try std.testing.expectEqualStrings("three", items);
+}
