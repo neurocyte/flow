@@ -485,6 +485,16 @@ pub fn build_exe(
         },
     });
 
+    const Slave_mod = b.createModule(.{
+        .root_source_file = b.path("src/rc/slave/Slave.zig"),
+        .imports = &.{
+            .{ .name = "cbor", .module = cbor_mod },
+            .{ .name = "thespian", .module = thespian_mod },
+            .{ .name = "remote", .module = remote_mod },
+            .{ .name = "common", .module = rc_common_mod },
+        },
+    });
+
     const RcClient_mod = b.createModule(.{
         .root_source_file = b.path("src/rc/client/RcClient.zig"),
         .imports = &.{
@@ -1308,6 +1318,7 @@ pub fn build_exe(
                     .{ .name = "common", .module = rc_common_mod },
                     .{ .name = "RcServer", .module = RcServer_mod },
                     .{ .name = "RcClient", .module = RcClient_mod },
+                    .{ .name = "Slave", .module = Slave_mod },
                 },
             }),
             .filters = test_filters,
@@ -1841,6 +1852,7 @@ pub fn build_exe(
     exe.root_module.addImport("color", color_mod);
     exe.root_module.addImport("bin_path", bin_path_mod);
     exe.root_module.addImport("RcClient", RcClient_mod);
+    exe.root_module.addImport("Slave", Slave_mod);
     exe.root_module.addImport("regex", regex_mod);
     exe.root_module.addImport("version", b.createModule(.{ .root_source_file = version_file }));
     exe.root_module.addImport("version_info", b.createModule(.{ .root_source_file = version_info_file }));
@@ -1933,6 +1945,7 @@ pub fn build_exe(
     check_exe.root_module.addImport("color", color_mod);
     check_exe.root_module.addImport("bin_path", bin_path_mod);
     check_exe.root_module.addImport("RcClient", RcClient_mod);
+    check_exe.root_module.addImport("Slave", Slave_mod);
     check_exe.root_module.addImport("regex", regex_mod);
     check_exe.root_module.addImport("version", b.createModule(.{ .root_source_file = version_file }));
     check_exe.root_module.addImport("version_info", b.createModule(.{ .root_source_file = version_info_file }));

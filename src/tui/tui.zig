@@ -249,6 +249,10 @@ pub fn spawn(allocator: Allocator, ctx: *tp.context, eh: anytype, env: ?tp.env) 
     return try ctx.spawn_link(StartArgs{ .allocator = allocator }, start, "tui", eh, env);
 }
 
+pub fn spawn_session(allocator: Allocator) !tp.pid {
+    return try tp.spawn_link(allocator, StartArgs{ .allocator = allocator }, start, "tui");
+}
+
 fn start(args: StartArgs) tp.result {
     command.context_check = &context_check;
     _ = tp.set_trap(true);

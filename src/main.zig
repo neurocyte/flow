@@ -21,6 +21,7 @@ const c = @import("c");
 const build_options = @import("build_options");
 const log = @import("log");
 const RcClient = @import("RcClient");
+const Slave = @import("Slave");
 
 pub const version = @embedFile("version");
 pub const version_info = @embedFile("version_info");
@@ -81,6 +82,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
             .debug_wait = "Wait for key press before starting UI",
             .debug_dump_on_error = "Dump stack traces on errors",
             .debug_socket = "Enable debug console on a unix socket",
+            .slave = "Connect to a master",
             .server = "Remote control socket: absolute path, name in the default directory or 'disable'",
             .connect = "Remote control socket to connect to: absolute path, name or 'disable' (overrides " ++ vars.Flow.SOCKET.names().short ++ ")",
             .no_connect = "Do not connect to a remote instance (same as --connect disable)",
@@ -131,7 +133,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
             .class = "Set window class",
         };
 
-        pub const formats = .{ .frame_rate = "num", .trace_level = "num", .exec = "cmds", .exec_file = "file", .class = "name", .file_name = "name", .debug_socket = "path", .server = "path", .connect = "path" };
+        pub const formats = .{ .frame_rate = "num", .trace_level = "num", .exec = "cmds", .exec_file = "file", .class = "name", .file_name = "name", .debug_socket = "path", .slave = "path", .server = "path", .connect = "path" };
 
         pub const switches = .{
             .project = 'p',
@@ -156,6 +158,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
         debug_wait: bool,
         debug_dump_on_error: bool,
         debug_socket: ?[]const u8,
+        slave: ?[]const u8,
         server: ?[]const u8,
         connect: ?[]const u8,
         no_connect: bool,
@@ -469,14 +472,16 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     var client_eh = thespian.make_exit_handler({}, client_exit_status);
     var rc_connect_buf: [std.posix.PATH_MAX]u8 = undefined;
     var connect_env_var: ?[]const u8 = null;
-    const connect = if (args.connect) |name|
+    const connect = if (args.slave != null)
+        null
+    else if (args.connect) |name|
         if (std.mem.eql(u8, name, "disable")) null else name
     else if (vars.Flow.SOCKET.get(&connect_env_var)) |v| if (v.len > 0) v else null else null;
     const script_input = if (stdin_script) StdinReader.detect(io) orelse {
         std.debug.print("--exec-file -: stdin is not a pipe or a file\n", .{});
         exit(1);
     } else null;
-    const stdin_input = if (args.no_stdin or stdin_script) null else StdinReader.detect(io);
+    const stdin_input = if (args.no_stdin or stdin_script or args.slave != null) null else StdinReader.detect(io);
     StdinReader.restore_console_input();
     const create_buffer = stdin_input != null or args.new_file or args.scratch or args.file_name != null;
     if (args.language) |s| if (!create_buffer) env.str_set("language", s);
@@ -572,6 +577,13 @@ pub fn main(init: std.process.Init) anyerror!u8 {
         exit(1);
     }
 
+    if (args.slave != null and (args.project != null or links.items.len > 0 or script != null or stdin_script or
+        create_buffer or args.dark or args.light or args.run_in_terminal or terminal_mode))
+    {
+        std.debug.print("--slave starts no session, so it takes no files, project, commands or terminal\n", .{});
+        exit(1);
+    }
+
     const main_proc = if (connect_path) |path| blk: {
         const terminal = get_flow_terminal(path);
         break :blk (try RcClient.spawn(a, &ctx, &client_eh, env, path, .{
@@ -583,7 +595,13 @@ pub fn main(init: std.process.Init) anyerror!u8 {
             .when_done = if (args.keep_open) .keep_open else .disconnect,
             .io = io,
         })).pid.?;
-    } else try tui.spawn(a, &ctx, &eh, env);
+    } else if (args.slave) |path|
+        (try Slave.spawn(a, &ctx, &eh, env, path, .{
+            .renderer = renderer.renderer_name,
+            .start_session = start_slave_session,
+        })).pid.?
+    else
+        try tui.spawn(a, &ctx, &eh, env);
     defer main_proc.deinit();
 
     var have_project = false;
@@ -617,7 +635,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
         try file_link.navigate(main_proc.ref(), &link);
     }
 
-    if (!have_file and connect == null) {
+    if (!have_file and connect == null and args.slave == null) {
         if (!have_project)
             try main_proc.send(.{ "cmd", "open_project_cwd" });
         try main_proc.send(.{ "cmd", "show_home" });
@@ -719,6 +737,10 @@ pub fn main(init: std.process.Init) anyerror!u8 {
         return final_exit_status; // let the leak check run
     }
     exit(final_exit_status);
+}
+
+fn start_slave_session(allocator: std.mem.Allocator) anyerror!thespian.pid {
+    return tui.spawn_session(allocator);
 }
 
 fn run_context(ctx: *thespian.context) void {

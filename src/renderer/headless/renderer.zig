@@ -21,6 +21,7 @@ pub const GraphemeCache = tuirenderer.GraphemeCache;
 const compose = tuirenderer.compose;
 
 const Self = @This();
+pub const renderer_name = "headless";
 pub const log_name = "headless";
 
 pub const needs_main_thread = false;

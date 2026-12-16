@@ -1,4 +1,5 @@
 const Self = @This();
+pub const renderer_name = "gui";
 pub const log_name = "renderer";
 
 const std = @import("std");

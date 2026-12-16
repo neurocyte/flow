@@ -24,6 +24,7 @@ pub const GraphemeCache = @import("GraphemeCache.zig");
 pub const compose = @import("compose.zig");
 
 const Self = @This();
+pub const renderer_name = "terminal";
 pub const log_name = "vaxis";
 
 pub const needs_main_thread = false;
