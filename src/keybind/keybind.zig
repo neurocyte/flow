@@ -971,31 +971,36 @@ const BindingSet = struct {
         };
         try self.load_event(allocator, &self.press, input.event.press, parsed.value.press, source_info, lines.press);
         try self.load_event(allocator, &self.release, input.event.release, parsed.value.release, source_info, lines.release);
+        var index_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        defer index_arena.deinit();
+        const temp = index_arena.allocator();
+        var press: MergeList = try .init(temp, &self.press);
+        var release: MergeList = try .init(temp, &self.release);
         if (namespace.inherit_settings) {
             const intra: []const []const u8 = if (parsed.value.inherits) |s| s else if (parsed.value.inherit) |s| &.{s} else &.{};
             for (intra) |parent_name| if (namespace.get_mode(parent_name)) |sib| {
-                for (sib.own_and_intra_press) |binding| try append_if_not_match(allocator, &self.press, binding);
-                for (sib.own_and_intra_release) |binding| try append_if_not_match(allocator, &self.release, binding);
+                for (sib.own_and_intra_press) |binding| try press.append_if_not_match(allocator, temp, binding);
+                for (sib.own_and_intra_release) |binding| try release.append_if_not_match(allocator, temp, binding);
             };
             self.own_and_intra_press = try allocator.dupe(Binding, self.press.items);
             self.own_and_intra_release = try allocator.dupe(Binding, self.release.items);
             if (fallback) |fallback_| {
-                for (fallback_.press.items) |binding| try append_if_not_match(allocator, &self.press, binding);
-                for (fallback_.release.items) |binding| try append_if_not_match(allocator, &self.release, binding);
+                for (fallback_.press.items) |binding| try press.append_if_not_match(allocator, temp, binding);
+                for (fallback_.release.items) |binding| try release.append_if_not_match(allocator, temp, binding);
             }
         } else if (parsed.value.inherits) |sibling_fallbacks| {
             for (sibling_fallbacks) |sibling_fallback| if (namespace.get_mode(sibling_fallback)) |sib| {
-                for (sib.press.items) |binding| try append_if_not_match(allocator, &self.press, binding);
-                for (sib.release.items) |binding| try append_if_not_match(allocator, &self.release, binding);
+                for (sib.press.items) |binding| try press.append_if_not_match(allocator, temp, binding);
+                for (sib.release.items) |binding| try release.append_if_not_match(allocator, temp, binding);
             };
         } else if (parsed.value.inherit) |sibling_fallback| {
             if (namespace.get_mode(sibling_fallback)) |sib| {
-                for (sib.press.items) |binding| try append_if_not_match(allocator, &self.press, binding);
-                for (sib.release.items) |binding| try append_if_not_match(allocator, &self.release, binding);
+                for (sib.press.items) |binding| try press.append_if_not_match(allocator, temp, binding);
+                for (sib.release.items) |binding| try release.append_if_not_match(allocator, temp, binding);
             }
         } else if (fallback) |fallback_| {
-            for (fallback_.press.items) |binding| try append_if_not_match(allocator, &self.press, binding);
-            for (fallback_.release.items) |binding| try append_if_not_match(allocator, &self.release, binding);
+            for (fallback_.press.items) |binding| try press.append_if_not_match(allocator, temp, binding);
+            for (fallback_.release.items) |binding| try release.append_if_not_match(allocator, temp, binding);
         }
         if (parsed.value.inherit_prefix) |prefix_inherits| {
             for (prefix_inherits) |entry| {
@@ -1018,9 +1023,9 @@ const BindingSet = struct {
                         continue;
                     };
                     for (parent.press.items) |b|
-                        if (b.has_prefix(prefix)) try append_if_not_match(allocator, &self.press, b);
+                        if (b.has_prefix(prefix)) try press.append_if_not_match(allocator, temp, b);
                     for (parent.release.items) |b|
-                        if (b.has_prefix(prefix)) try append_if_not_match(allocator, &self.release, b);
+                        if (b.has_prefix(prefix)) try release.append_if_not_match(allocator, temp, b);
                 }
             }
         }
@@ -1042,15 +1047,17 @@ const BindingSet = struct {
                 // claim breakout key
                 remove_prefixes_of(&self.press, prefix);
                 remove_prefixes_of(&self.release, prefix);
+                try press.reindex(temp);
+                try release.reindex(temp);
                 for (entry[1..]) |parent_name| {
                     const parent = namespace.get_mode(parent_name) orelse {
                         log.err("ERROR: inherit_breakout unknown mode '{s}'", .{parent_name});
                         continue;
                     };
                     for (parent.press.items) |b|
-                        try append_if_not_match(allocator, &self.press, try b.with_prefix(allocator, prefix));
+                        try press.append_if_not_match(allocator, temp, try b.with_prefix(allocator, prefix));
                     for (parent.release.items) |b|
-                        try append_if_not_match(allocator, &self.release, try b.with_prefix(allocator, prefix));
+                        try release.append_if_not_match(allocator, temp, try b.with_prefix(allocator, prefix));
                 }
             }
         }
@@ -1214,17 +1221,65 @@ const BindingSet = struct {
         }
     }
 
-    fn append_if_not_match(
-        allocator: std.mem.Allocator,
-        dest: *std.ArrayList(Binding),
-        new_binding: Binding,
-    ) error{OutOfMemory}!void {
-        for (dest.items) |*binding| switch (binding.match(new_binding.key_events)) {
-            .matched, .match_possible => return,
-            .match_impossible => {},
-        };
-        try dest.append(allocator, new_binding);
-    }
+    const MergeList = struct {
+        list: *std.ArrayList(Binding),
+        by_key: KeyIndex = .empty,
+        by_key_unshifted: KeyIndex = .empty,
+        not_empty: usize = 0,
+
+        const KeyIndex = std.AutoHashMapUnmanaged(input.Key, std.ArrayList(usize));
+
+        fn init(temp: std.mem.Allocator, list: *std.ArrayList(Binding)) error{OutOfMemory}!MergeList {
+            var self: MergeList = .{ .list = list };
+            try self.reindex(temp);
+            return self;
+        }
+
+        fn reindex(self: *MergeList, temp: std.mem.Allocator) error{OutOfMemory}!void {
+            self.by_key = .empty;
+            self.by_key_unshifted = .empty;
+            self.not_empty = 0;
+            for (self.list.items, 0..) |*binding, i| try self.add(temp, binding, i);
+        }
+
+        fn add(self: *MergeList, temp: std.mem.Allocator, binding: *const Binding, i: usize) error{OutOfMemory}!void {
+            if (binding.key_events.len == 0) return;
+            self.not_empty += 1;
+            const first = binding.key_events[0];
+            try add_to(temp, &self.by_key, first.key, i);
+            try add_to(temp, &self.by_key_unshifted, first.key_unshifted, i);
+        }
+
+        fn add_to(temp: std.mem.Allocator, index: *KeyIndex, key: input.Key, i: usize) error{OutOfMemory}!void {
+            const entry = try index.getOrPut(temp, key);
+            if (!entry.found_existing) entry.value_ptr.* = .empty;
+            try entry.value_ptr.append(temp, i);
+        }
+
+        fn append_if_not_match(self: *MergeList, allocator: std.mem.Allocator, temp: std.mem.Allocator, new_binding: Binding) error{OutOfMemory}!void {
+            if (self.can_match(new_binding.key_events)) return;
+            try self.add(temp, &new_binding, self.list.items.len);
+            try self.list.append(allocator, new_binding);
+        }
+
+        fn can_match(self: *const MergeList, key_events: []const KeyEvent) bool {
+            if (key_events.len == 0) return self.not_empty > 0;
+            const first = key_events[0];
+            const keypad = input.map_non_input_kp_key_to_regular_key(first.key);
+            const lookups = [_]struct { *const KeyIndex, ?input.Key }{
+                .{ &self.by_key, first.key },
+                .{ &self.by_key, keypad },
+                .{ &self.by_key_unshifted, first.key_unshifted },
+                .{ &self.by_key_unshifted, keypad },
+            };
+            for (lookups) |lookup| {
+                const index, const key = lookup;
+                const candidates = index.get(key orelse continue) orelse continue;
+                for (candidates.items) |i| if (self.list.items[i].match(key_events) != .match_impossible) return true;
+            }
+            return false;
+        }
+    };
 
     fn remove_prefixes_of(dest: *std.ArrayList(Binding), prefix: []const KeyEvent) void {
         var i: usize = 0;
