@@ -10,8 +10,8 @@ pid: ?tp.pid,
 
 const module_name = @typeName(@This());
 pub const Error = error{ OutOfMemory, ThespianSpawnFailed };
-pub const proc_name = "slave";
-pub const master_name = "master";
+pub const proc_name = common.slave_name;
+pub const master_name = common.master_name;
 
 pub const StartSession = *const fn (allocator: std.mem.Allocator) anyerror!tp.pid;
 

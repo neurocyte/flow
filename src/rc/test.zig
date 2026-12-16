@@ -493,3 +493,102 @@ test "slave: connect failure exits the slave with an error" {
 
     try std.testing.expect(std.mem.startsWith(u8, status[0..status_len], "connect to "));
 }
+
+const ServerSlaveTest = struct {
+    allocator: std.mem.Allocator,
+    path: [:0]const u8,
+    server: RcServer,
+    slave: ?Slave = null,
+    timer: ?tp.timeout = null,
+    server_shutdown: bool = false,
+    slave_exited: bool = false,
+    receiver: tp.Receiver(*@This()),
+
+    const Args = struct { allocator: std.mem.Allocator, path: [:0]const u8 };
+    const connect_delay_ms = 100;
+
+    fn start(args: Args) tp.result {
+        return init(args) catch |e| return tp.exit_error(e, @errorReturnTrace());
+    }
+
+    fn init(args: Args) !void {
+        _ = tp.set_trap(true);
+        const self = try args.allocator.create(@This());
+        self.* = .{
+            .allocator = args.allocator,
+            .path = args.path,
+            .server = try RcServer.create(args.allocator, args.path),
+            .receiver = .init(receive_fn, deinit, self),
+        };
+        errdefer self.deinit();
+        try self.server.pid.?.send(.{"sync"});
+        tp.receive(&self.receiver);
+    }
+
+    fn deinit(self: *@This()) void {
+        if (self.timer) |*t| t.deinit();
+        if (self.slave) |*slave| slave.deinit();
+        self.server.deinit();
+        self.allocator.destroy(self);
+    }
+
+    fn receive_fn(self: *@This(), from: tp.pid_ref, m: tp.message) tp.result {
+        return self.receive(from, m) catch |e| return tp.exit_error(e, @errorReturnTrace());
+    }
+
+    fn receive(self: *@This(), from: tp.pid_ref, m: tp.message) !void {
+        if (self.slave) |*slave| if (slave.pid) |pid| if (from.instance_id() == pid.instance_id() and try m.match(.{ "exit", tp.more })) {
+            slave.deinit();
+            self.slave = null;
+            if (!self.server_shutdown) return tp.exit("slave exited while the server was running");
+            if (!try m.match(.{ "exit", "normal" })) return tp.exit("slave did not exit normally on server shutdown");
+            self.slave_exited = true;
+            return self.done();
+        };
+        if (self.server.pid) |server| if (from.instance_id() == server.instance_id() and try m.match(.{ "exit", tp.more })) {
+            if (!try m.match(.{ "exit", "normal" })) return tp.exit("server did not exit normally");
+            self.server.deinit();
+            return self.done();
+        };
+
+        if (try m.match(.{"synced"})) {
+            self.slave = try Slave.create(self.allocator, self.path, .{ .renderer = "headless", .start_session = FakeSession.spawn });
+            self.timer = try tp.timeout.init_ms(connect_delay_ms, tp.message.fmt(.{"shutdown_server"}));
+        } else if (try m.match(.{"shutdown_server"})) {
+            self.server_shutdown = true;
+            try self.server.pid.?.send(.{"shutdown"});
+        } else if (try m.match(.{ "exit", tp.more })) {
+            return;
+        } else {
+            return tp.unexpected(m);
+        }
+    }
+
+    fn done(self: *@This()) !void {
+        if (self.slave_exited and self.server.pid == null) return tp.exit("success");
+    }
+};
+
+test "rc_server: a slave stays connected and exits normally on server shutdown" {
+    const allocator = std.testing.allocator;
+    std.testing.log_level = .err;
+
+    var ctx = try tp.context.init(allocator, .{});
+    defer ctx.deinit();
+
+    const path = try socket_path(allocator, "flow_rc_slave_test_{d}.sock", .{get_pid()});
+    defer allocator.free(path);
+
+    var success = false;
+    var exit_handler = tp.make_exit_handler(&success, struct {
+        fn handle(ok: *bool, status: []const u8) void {
+            ok.* = std.mem.eql(u8, status, "success");
+        }
+    }.handle);
+
+    _ = try ctx.spawn_link(ServerSlaveTest.Args{ .allocator = allocator, .path = path }, ServerSlaveTest.start, "rc_server_slave_test", &exit_handler, null);
+    ctx.run();
+
+    try std.testing.expect(success);
+    try std.testing.expect(!socket_file_exists(path));
+}

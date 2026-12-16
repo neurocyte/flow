@@ -80,6 +80,7 @@ const Process = struct {
 
         _ = tp.set_trap(true);
         tp.env.get().proc_set(common.service_name, tp.self_pid().ref());
+        tp.env.get().proc_set(common.master_name, tp.self_pid().ref());
         self.listener = try remote.endpoint.unx.listen(self.allocator, self.path, .file, tp.self_pid().clone());
         try self.listener.?.send(.{ "get", "path" });
         log.info("listening on {s}", .{self.path});
@@ -106,12 +107,15 @@ const Process = struct {
         var args: cbor.Raw = .empty;
         var reason: []const u8 = "";
         var client_version: []const u8 = "";
+        var renderer: []const u8 = "";
         var request_id: u64 = 0;
         var cmd: []const u8 = "";
 
         if (try m.match(.{ "hello", tp.extract(&client_version) })) {
             log.info("client connected: {s}", .{client_version});
             from.send(.{ "hello", common.build_version }) catch |e| log.info("client gone before hello: {t}", .{e});
+        } else if (try m.match(.{ "hello", tp.extract(&client_version), tp.extract(&renderer) })) {
+            log.info("slave connected: {s} {s}", .{ client_version, renderer });
         } else if (try m.match(.{ "request", tp.extract(&request_id), tp.extract(&cmd), tp.extract(&args) })) {
             try self.parent.send(.{ "cmd", cmd, args, .{ "reply", from.instance_id(), request_id } });
         } else if (self.is_listener(from) and try m.match(.{ "connected", tp.extract(&conn_id) })) {
