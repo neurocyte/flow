@@ -598,6 +598,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     } else if (args.slave) |path|
         (try Slave.spawn(a, &ctx, &eh, env, path, .{
             .renderer = renderer.renderer_name,
+            .sessions = if (std.mem.eql(u8, renderer.renderer_name, "headless")) .many else .one,
             .start_session = start_slave_session,
         })).pid.?
     else
@@ -739,8 +740,8 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     exit(final_exit_status);
 }
 
-fn start_slave_session(allocator: std.mem.Allocator) anyerror!thespian.pid {
-    return tui.spawn_session(allocator);
+fn start_slave_session(allocator: std.mem.Allocator, env: thespian.env) anyerror!thespian.pid {
+    return tui.spawn_session(allocator, env);
 }
 
 fn run_context(ctx: *thespian.context) void {

@@ -13,10 +13,11 @@ pub const Error = error{ OutOfMemory, ThespianSpawnFailed };
 pub const proc_name = common.slave_name;
 pub const master_name = common.master_name;
 
-pub const StartSession = *const fn (allocator: std.mem.Allocator) anyerror!tp.pid;
+pub const StartSession = *const fn (allocator: std.mem.Allocator, env: tp.env) anyerror!tp.pid;
 
 pub const Options = struct {
     renderer: []const u8,
+    sessions: enum { one, many },
     start_session: StartSession,
 };
 
@@ -46,6 +47,7 @@ const Process = struct {
     connector: ?tp.pid = null,
     connection: ?tp.pid = null,
     sessions: std.ArrayList(tp.pid) = .empty,
+    next_session: usize = 1,
     closing: bool = false,
     exit_reason: [256]u8 = undefined,
     exit_reason_len: usize = 0,
@@ -63,7 +65,7 @@ const Process = struct {
             return .{
                 .allocator = allocator,
                 .path = path_z,
-                .options = .{ .renderer = renderer, .start_session = options.start_session },
+                .options = .{ .renderer = renderer, .sessions = options.sessions, .start_session = options.start_session },
             };
         }
 
@@ -120,11 +122,15 @@ const Process = struct {
         var session_id: u64 = 0;
         var cmd: []const u8 = "";
         var args: cbor.Raw = .empty;
+        var rows: i64 = 0;
+        var cols: i64 = 0;
 
         if (self.is_connector(from) and try m.match(.{ "connected", tp.extract(&conn_id) })) {
             try self.connected(conn_id);
         } else if (try m.match(.{ "start_session", tp.extract(&request_id) })) {
-            try self.start_session(from, request_id);
+            try self.start_session(from, request_id, null);
+        } else if (try m.match(.{ "start_session", tp.extract(&request_id), tp.extract(&rows), tp.extract(&cols) })) {
+            try self.start_session(from, request_id, .{ rows, cols });
         } else if (try m.match(.{ "stop_session", tp.extract(&request_id), tp.extract(&session_id) })) {
             const session = self.find_session(session_id) orelse return from.send(.{ "reply", request_id, .{ "error", "unknown session" } });
             try session.send(.{"quit"});
@@ -153,10 +159,23 @@ const Process = struct {
         try conn.send(.{ "send", self_id, master_name, msg });
     }
 
-    fn start_session(self: *@This(), from: tp.pid_ref, request_id: u64) !void {
-        if (self.sessions.items.len > 0)
+    fn start_session(self: *@This(), from: tp.pid_ref, request_id: u64, size: ?struct { i64, i64 }) !void {
+        if (self.options.sessions == .one and self.sessions.items.len > 0)
             return from.send(.{ "reply", request_id, .{ "error", "a session is running" } });
-        const session = self.options.start_session(self.allocator) catch |e|
+        const env = tp.env.get().clone();
+        defer env.deinit();
+        if (size) |rows_cols| {
+            env.num_set("rows", rows_cols[0]);
+            env.num_set("cols", rows_cols[1]);
+        }
+        var rc_socket_buf: [std.posix.PATH_MAX]u8 = undefined;
+        const rc_socket = env.str("rc-socket");
+        if (rc_socket.len > 0) {
+            const base = if (std.mem.endsWith(u8, rc_socket, ".sock")) rc_socket[0 .. rc_socket.len - ".sock".len] else rc_socket;
+            env.str_set("rc-socket", try std.fmt.bufPrint(&rc_socket_buf, "{s}-{d}.sock", .{ base, self.next_session }));
+        }
+        self.next_session += 1;
+        const session = self.options.start_session(self.allocator, env) catch |e|
             return from.send(.{ "reply", request_id, .{ "error", @errorName(e) } });
         errdefer session.deinit();
         try self.sessions.append(self.allocator, session);

@@ -249,8 +249,8 @@ pub fn spawn(allocator: Allocator, ctx: *tp.context, eh: anytype, env: ?tp.env) 
     return try ctx.spawn_link(StartArgs{ .allocator = allocator }, start, "tui", eh, env);
 }
 
-pub fn spawn_session(allocator: Allocator) !tp.pid {
-    return try tp.spawn_link(allocator, StartArgs{ .allocator = allocator }, start, "tui");
+pub fn spawn_session(allocator: Allocator, env: tp.env) !tp.pid {
+    return try tp.spawn_link_env(allocator, StartArgs{ .allocator = allocator }, start, "tui", env);
 }
 
 fn start(args: StartArgs) tp.result {
@@ -260,6 +260,8 @@ fn start(args: StartArgs) tp.result {
     errdefer self.deinit();
     tp.receive(&self.receiver);
 }
+
+const headless = std.mem.eql(u8, renderer.renderer_name, "headless");
 
 const InitError = error{
     OutOfMemory,
@@ -366,7 +368,7 @@ fn init(allocator: Allocator) InitError!*Self {
     self.rdr_.dispatch_event = dispatch_event;
     try self.rdr_.run(if (self.render_pid) |*p| p.ref() else null);
 
-    if (!tp.env.get().is("log-stdout")) {
+    if (!tp.env.get().is("log-stdout") and !headless) {
         log.stderr(.disable);
         self.install_stdio_capture();
     }
@@ -386,9 +388,7 @@ fn init(allocator: Allocator) InitError!*Self {
         .windows => {
             self.keepalive_timer = try tp.self_pid().delay_send_cancellable(allocator, "tui.keepalive", keepalive, .{"keepalive"});
         },
-        else => {
-            try self.listen_sigwinch();
-        },
+        else => if (!headless) try self.listen_sigwinch(),
     }
     self.mainview_ = try MainView.create(allocator);
     resize();

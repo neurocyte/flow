@@ -322,15 +322,19 @@ test "rc_client: discarding a tracked buffer fails the client" {
 
 const FakeSession = struct {
     allocator: std.mem.Allocator,
+    rows: u16,
+    cols: u16,
     receiver: tp.Receiver(*@This()),
 
-    fn spawn(allocator: std.mem.Allocator) anyerror!tp.pid {
-        return tp.spawn_link(allocator, allocator, start, "fake_session");
+    const Args = struct { allocator: std.mem.Allocator, rows: u16, cols: u16 };
+
+    fn spawn(allocator: std.mem.Allocator, env: tp.env) anyerror!tp.pid {
+        return tp.spawn_link_env(allocator, Args{ .allocator = allocator, .rows = @intCast(env.num("rows")), .cols = @intCast(env.num("cols")) }, start, "fake_session", env);
     }
 
-    fn start(allocator: std.mem.Allocator) tp.result {
-        const self = allocator.create(@This()) catch |e| return tp.exit_error(e, @errorReturnTrace());
-        self.* = .{ .allocator = allocator, .receiver = .init(receive, deinit, self) };
+    fn start(args: Args) tp.result {
+        const self = args.allocator.create(@This()) catch |e| return tp.exit_error(e, @errorReturnTrace());
+        self.* = .{ .allocator = args.allocator, .rows = args.rows, .cols = args.cols, .receiver = .init(receive, deinit, self) };
         tp.receive(&self.receiver);
     }
 
@@ -338,11 +342,15 @@ const FakeSession = struct {
         self.allocator.destroy(self);
     }
 
-    fn receive(_: *@This(), _: tp.pid_ref, m: tp.message) tp.result {
+    fn receive(self: *@This(), _: tp.pid_ref, m: tp.message) tp.result {
         var reply_piid: tp.piid = .empty;
         var reply_id: u64 = 0;
         if (try m.match(.{ "cmd", "get_focus", tp.any, .{ "reply", tp.extract(&reply_piid), tp.extract(&reply_id) } }))
             return send_reply(reply_piid, reply_id, .{ "focus", "home" }) catch |e| tp.exit_error(e, @errorReturnTrace());
+        if (try m.match(.{ "cmd", "get_session", tp.any, .{ "reply", tp.extract(&reply_piid), tp.extract(&reply_id) } }))
+            return send_reply(reply_piid, reply_id, .{ self.rows, self.cols }) catch |e| tp.exit_error(e, @errorReturnTrace());
+        if (try m.match(.{ "cmd", "crash", tp.any, tp.any }))
+            return tp.exit("crashed");
         if (try m.match(.{"quit"}))
             return tp.exit_normal();
         return tp.unexpected(m);
@@ -407,7 +415,7 @@ const MasterTest = struct {
         };
 
         if (try m.match(.{ "path", tp.any })) {
-            self.slave = try Slave.create(self.allocator, self.path, .{ .renderer = "headless", .start_session = FakeSession.spawn });
+            self.slave = try Slave.create(self.allocator, self.path, .{ .renderer = "headless", .sessions = .one, .start_session = FakeSession.spawn });
         } else if (try m.match(.{ "connected", tp.extract(&conn_id) })) {
             const conn = tp.pid.from_id(conn_id) orelse return tp.unexpected(m);
             self.conn = conn;
@@ -487,7 +495,7 @@ test "slave: connect failure exits the slave with an error" {
         }
     }.handle);
 
-    var slave = try Slave.spawn(allocator, &ctx, &exit_handler, null, path, .{ .renderer = "headless", .start_session = FakeSession.spawn });
+    var slave = try Slave.spawn(allocator, &ctx, &exit_handler, null, path, .{ .renderer = "headless", .sessions = .one, .start_session = FakeSession.spawn });
     defer slave.deinit();
     ctx.run();
 
@@ -552,7 +560,7 @@ const ServerSlaveTest = struct {
         };
 
         if (try m.match(.{"synced"})) {
-            self.slave = try Slave.create(self.allocator, self.path, .{ .renderer = "headless", .start_session = FakeSession.spawn });
+            self.slave = try Slave.create(self.allocator, self.path, .{ .renderer = "headless", .sessions = .one, .start_session = FakeSession.spawn });
             self.timer = try tp.timeout.init_ms(connect_delay_ms, tp.message.fmt(.{"shutdown_server"}));
         } else if (try m.match(.{"shutdown_server"})) {
             self.server_shutdown = true;
@@ -591,4 +599,133 @@ test "rc_server: a slave stays connected and exits normally on server shutdown" 
 
     try std.testing.expect(success);
     try std.testing.expect(!socket_file_exists(path));
+}
+
+const ManySessionsTest = struct {
+    allocator: std.mem.Allocator,
+    path: [:0]const u8,
+    listener: ?tp.pid = null,
+    conn: ?tp.pid = null,
+    slave: ?Slave = null,
+    sessions: [2]u64 = .{ 0, 0 },
+    answers: usize = 0,
+    receiver: tp.Receiver(*@This()),
+
+    const Args = struct { allocator: std.mem.Allocator, path: [:0]const u8 };
+
+    fn start(args: Args) tp.result {
+        return init(args) catch |e| return tp.exit_error(e, @errorReturnTrace());
+    }
+
+    fn init(args: Args) !void {
+        _ = tp.set_trap(true);
+        const self = try args.allocator.create(@This());
+        self.* = .{
+            .allocator = args.allocator,
+            .path = args.path,
+            .receiver = .init(receive_fn, deinit, self),
+        };
+        errdefer self.deinit();
+        tp.env.get().proc_set(Slave.master_name, tp.self_pid().ref());
+        self.listener = try remote.endpoint.unx.listen(self.allocator, self.path, .file, tp.self_pid().clone());
+        try self.listener.?.send(.{ "get", "path" });
+        tp.receive(&self.receiver);
+    }
+
+    fn deinit(self: *@This()) void {
+        if (self.slave) |*slave| slave.deinit();
+        if (self.conn) |p| p.deinit();
+        if (self.listener) |p| p.deinit();
+        self.allocator.destroy(self);
+    }
+
+    fn receive_fn(self: *@This(), from: tp.pid_ref, m: tp.message) tp.result {
+        return self.receive(from, m) catch |e| return tp.exit_error(e, @errorReturnTrace());
+    }
+
+    fn receive(self: *@This(), from: tp.pid_ref, m: tp.message) !void {
+        var conn_id: tp.piid = .empty;
+        var session_id: u64 = 0;
+        var rows: u16 = 0;
+        var cols: u16 = 0;
+
+        if (self.slave) |*slave| if (slave.pid) |pid| if (from.instance_id() == pid.instance_id() and try m.match(.{ "exit", tp.more })) {
+            slave.deinit();
+            self.slave = null;
+            if (self.listener) |listener| listener.send(.{"close"}) catch {};
+            if (self.answers != 3) return tp.exit("slave exited before the sessions answered");
+            if (!try m.match(.{ "exit", "normal" })) return tp.exit("slave did not exit normally on master close");
+            return tp.exit("success");
+        };
+
+        if (try m.match(.{ "path", tp.any })) {
+            self.slave = try Slave.create(self.allocator, self.path, .{ .renderer = "headless", .sessions = .many, .start_session = FakeSession.spawn });
+        } else if (try m.match(.{ "connected", tp.extract(&conn_id) })) {
+            const conn = tp.pid.from_id(conn_id) orelse return tp.unexpected(m);
+            self.conn = conn;
+            try conn.link();
+        } else if (try m.match(.{ "hello", tp.string, tp.string })) {
+            try self.send_slave(.{ "start_session", 1, 30, 100 });
+            try self.send_slave(.{ "start_session", 2, 40, 120 });
+        } else if (try m.match(.{ "reply", 1, .{ "session", tp.extract(&session_id) } })) {
+            self.sessions[0] = session_id;
+            try self.send_slave(.{ "request", 3, session_id, "get_session", .{} });
+        } else if (try m.match(.{ "reply", 2, .{ "session", tp.extract(&session_id) } })) {
+            self.sessions[1] = session_id;
+            try self.send_slave(.{ "request", 4, session_id, "get_session", .{} });
+        } else if (try m.match(.{ "reply", 3, .{ tp.extract(&rows), tp.extract(&cols) } })) {
+            if (rows != 30 or cols != 100) return tp.exit("wrong size in session 1");
+            try self.answered();
+        } else if (try m.match(.{ "reply", 4, .{ tp.extract(&rows), tp.extract(&cols) } })) {
+            if (rows != 40 or cols != 120) return tp.exit("wrong size in session 2");
+            try self.answered();
+        } else if (try m.match(.{ "session_exited", tp.extract(&session_id), "crashed" })) {
+            if (session_id != self.sessions[0]) return tp.exit("wrong session exited");
+            try self.send_slave(.{ "request", 5, self.sessions[1], "get_session", .{} });
+        } else if (try m.match(.{ "reply", 5, .{ tp.extract(&rows), tp.extract(&cols) } })) {
+            if (rows != 40 or cols != 120) return tp.exit("wrong size in session 2 after session 1 crashed");
+            self.answers += 1;
+            try self.conn.?.send(.{ "exit", "shutdown" });
+        } else if (try m.match(.{ "exit", tp.more })) {
+            return;
+        } else {
+            return tp.unexpected(m);
+        }
+    }
+
+    fn answered(self: *@This()) !void {
+        self.answers += 1;
+        if (self.answers < 2) return;
+        if (self.sessions[0] == self.sessions[1]) return tp.exit("both sessions have the same id");
+        try self.send_slave(.{ "request", 6, self.sessions[0], "crash", .{} });
+    }
+
+    fn send_slave(self: *@This(), msg: anytype) !void {
+        const conn = self.conn orelse return error.NotConnected;
+        const my_id = remote.protocol.lpiid.fromInt(tp.self_pid().instance_id().toInt());
+        try conn.send(.{ "send", my_id, Slave.proc_name, msg });
+    }
+};
+
+test "slave: many sessions at once, each with its own size, and one crash leaves the others running" {
+    const allocator = std.testing.allocator;
+    std.testing.log_level = .err;
+
+    var ctx = try tp.context.init(allocator, .{});
+    defer ctx.deinit();
+
+    const path = try socket_path(allocator, "flow_slave_many_{d}.sock", .{get_pid()});
+    defer allocator.free(path);
+
+    var success = false;
+    var exit_handler = tp.make_exit_handler(&success, struct {
+        fn handle(ok: *bool, status: []const u8) void {
+            ok.* = std.mem.eql(u8, status, "success");
+        }
+    }.handle);
+
+    _ = try ctx.spawn_link(ManySessionsTest.Args{ .allocator = allocator, .path = path }, ManySessionsTest.start, "slave_many_test", &exit_handler, null);
+    ctx.run();
+
+    try std.testing.expect(success);
 }
