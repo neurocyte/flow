@@ -95,7 +95,6 @@ const Handler = struct {
             .allocator = allocator,
             .input_handler = EventHandler.to_owned(self),
             .bindings = bindings,
-            .keybind_hints = self.bindings.hints(),
             .mode = try allocator.dupe(u8, mode_name),
             .name = self.bindings.name,
             .line_numbers = self.bindings.line_numbers,
@@ -121,7 +120,6 @@ const Handler = struct {
         mode_.allocator = allocator;
 
         mode_.input_handler = EventHandler.to_owned(self);
-        mode_.keybind_hints = self.bindings.hints();
         mode_.name = self.bindings.name;
         mode_.line_numbers = self.bindings.line_numbers;
         mode_.cursor_shape = self.bindings.cursor_shape;
@@ -154,13 +152,16 @@ pub const Mode = struct {
     name: []const u8 = "",
     line_numbers: LineNumbers = .inherit,
     bindings: *const BindingSet,
-    keybind_hints: *const KeybindHints,
     cursor_shape: ?CursorShape = null,
     mouse: MouseCommands = .{},
     init_command: ?Command = null,
     deinit_command: ?Command = null,
     initialized: bool = false,
     insert_command: []const u8,
+
+    pub fn keybind_hints(self: *const Mode) *const KeybindHints {
+        return self.bindings.hints();
+    }
 
     pub fn run_init(self: *Mode) void {
         if (self.initialized) return;
@@ -190,7 +191,6 @@ pub const Mode = struct {
 
         self.name = "";
         self.line_numbers = .inherit;
-        self.keybind_hints = &.{};
         self.cursor_shape = null;
         self.mouse = .{};
         self.init_command = null;
@@ -896,7 +896,7 @@ const BindingSet = struct {
     cursor_shape: ?CursorShape = null,
     mouse: MouseCommands = .{},
     insert_command: []const u8 = "",
-    hints_map: KeybindHints = .{},
+    hints_cache: *HintsCache,
     init_command: ?Command = null,
     deinit_command: ?Command = null,
     own_and_intra_press: []const Binding = &.{},
@@ -905,8 +905,19 @@ const BindingSet = struct {
     const KeySyntax = enum { flow, vim };
     const OnMatchFailure = enum { insert, ignore, nothing };
 
+    const HintsCache = struct {
+        allocator: std.mem.Allocator,
+        map: ?KeybindHints = null,
+    };
+
+    fn create_hints_cache(allocator: std.mem.Allocator) error{OutOfMemory}!*HintsCache {
+        const cache = try allocator.create(HintsCache);
+        cache.* = .{ .allocator = allocator };
+        return cache;
+    }
+
     fn load(allocator: std.mem.Allocator, namespace_name: []const u8, config_section: []const u8, mode_bindings: std.json.Value, fallback: ?*const BindingSet, namespace: *Namespace, lines: ModeLines) (error{ OutOfMemory, WriteFailed } || parse_flow.ParseError || parse_vim.ParseError || std.json.ParseFromValueError)!@This() {
-        var self: @This() = .{ .name = undefined, .config_section = config_section };
+        var self: @This() = .{ .name = undefined, .config_section = config_section, .hints_cache = try create_hints_cache(allocator) };
 
         const JsonConfig = struct {
             press: []const []const std.json.Value = &[_][]std.json.Value{},
@@ -1045,7 +1056,6 @@ const BindingSet = struct {
         }
         drop_unbound(&self.press);
         drop_unbound(&self.release);
-        self.build_hints(allocator) catch {};
         return self;
     }
 
@@ -1175,7 +1185,7 @@ const BindingSet = struct {
     }
 
     fn copy(allocator: std.mem.Allocator, config_section: []const u8, fallback: *const BindingSet) error{OutOfMemory}!@This() {
-        var self: @This() = .{ .name = fallback.name, .config_section = config_section };
+        var self: @This() = .{ .name = fallback.name, .config_section = config_section, .hints_cache = try create_hints_cache(allocator) };
         self.on_match_failure = fallback.on_match_failure;
         self.global_bindings = fallback.global_bindings;
         self.line_numbers = fallback.line_numbers;
@@ -1185,7 +1195,6 @@ const BindingSet = struct {
         self.deinit_command = fallback.deinit_command;
         for (fallback.press.items) |binding| try self.press.append(allocator, binding);
         for (fallback.release.items) |binding| try self.release.append(allocator, binding);
-        self.build_hints(allocator) catch {};
         return self;
     }
 
@@ -1229,10 +1238,15 @@ const BindingSet = struct {
     }
 
     fn hints(self: *const @This()) *const KeybindHints {
-        return &self.hints_map;
+        const cache = self.hints_cache;
+        if (cache.map == null) {
+            cache.map = .{};
+            self.build_hints(cache.allocator, &cache.map.?) catch {};
+        }
+        return &cache.map.?;
     }
 
-    fn build_hints(self: *@This(), allocator: std.mem.Allocator) !void {
+    fn build_hints(self: *const @This(), allocator: std.mem.Allocator, hints_map: *KeybindHints) !void {
         var arena: std.heap.ArenaAllocator = .init(allocator);
         defer arena.deinit();
         const temp = arena.allocator();
@@ -1262,7 +1276,7 @@ const BindingSet = struct {
         var it = keys_map.iterator();
         while (it.next()) |entry| {
             const hint = try format_hint_keys(allocator, entry.value_ptr);
-            if (try self.hints_map.fetchPut(allocator, entry.key_ptr.*, hint)) |previous| allocator.free(previous.value);
+            if (try hints_map.fetchPut(allocator, entry.key_ptr.*, hint)) |previous| allocator.free(previous.value);
         }
     }
 
@@ -1792,7 +1806,8 @@ test "match" {
 test "json" {
     const test_session = try TestSession.begin();
     defer test_session.end();
-    var bindings: BindingSet = .{ .name = "test", .config_section = "test_section" };
+    var hints_cache: BindingSet.HintsCache = .{ .allocator = std.testing.allocator };
+    var bindings: BindingSet = .{ .name = "test", .config_section = "test_section", .hints_cache = &hints_cache };
     _ = try bindings.process_key_event(input.KeyEvent.from_key('j'));
     _ = try bindings.process_key_event(input.KeyEvent.from_key('k'));
     _ = try bindings.process_key_event(input.KeyEvent.from_key('g'));

@@ -20,7 +20,7 @@ pub const Entry = struct {
 };
 
 pub fn load_entries(palette: *Type) !usize {
-    const hints = if (tui.input_mode()) |m| m.keybind_hints else @panic("no keybind hints");
+    const hints = if (tui.input_mode()) |m| m.keybind_hints() else @panic("no keybind hints");
     var longest_description: usize = 0;
     var longest_total: usize = 0;
     for (command.registered()) |cmd_| if (cmd_) |p| {

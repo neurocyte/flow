@@ -88,7 +88,7 @@ pub fn load_entries(palette: *Type) !usize {
         if (mr_idx == idx) continue;
         try add_entry(palette, vt, idx, &longest);
     }
-    const hints = palette.mode.keybind_hints;
+    const hints = palette.mode.keybind_hints();
     var longest_hint: usize = 0;
     longest_hint = @max(longest_hint, try add_palette_command(palette, "terminal_new", hints, "", .run));
 
@@ -199,7 +199,7 @@ pub fn on_render_list_box(palette: *Type, button: *Type.ButtonType, theme: *cons
             label_.writer.print("{s}", .{desc}) catch {};
         _ = button.plane.print("{s} ", .{label_.written()}) catch {};
 
-        const hints = if (tui.input_mode()) |m| m.keybind_hints else @panic("no keybind hints");
+        const hints = if (tui.input_mode()) |m| m.keybind_hints() else @panic("no keybind hints");
         if (hints.get(command_name)) |hint|
             _ = button.plane.print_aligned_right(0, "{s} ", .{hint}) catch {};
     } else {
@@ -283,7 +283,7 @@ fn select(list_box: **Type.ListBoxType, button: *Type.ButtonType, _: Type.Pos) v
         .alternate => .new_group,
     };
     if (entry.command) |command_name| if (entry.command_action == .describe) {
-        const hints = if (tui.input_mode()) |m| m.keybind_hints else return;
+        const hints = if (tui.input_mode()) |m| m.keybind_hints() else return;
         if (hints.get(command_name)) |hint|
             std.log.info("type a new profile name or select an existing profile and press {s}", .{hint});
         return;

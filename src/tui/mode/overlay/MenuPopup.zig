@@ -276,7 +276,7 @@ fn activate(self: *Self, level_idx: usize, pos: usize) !void {
 fn get_hints(self: *const Self) ?*const tui.KeybindHints {
     if (self.hints) |hints| return hints;
     const mode = tui.input_mode_outer() orelse tui.input_mode() orelse return null;
-    return mode.keybind_hints;
+    return mode.keybind_hints();
 }
 
 fn get_hint(hints: ?*const tui.KeybindHints, cmd: *const Menu.Command) []const u8 {

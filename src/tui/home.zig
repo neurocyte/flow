@@ -153,7 +153,7 @@ pub fn create(allocator: std.mem.Allocator, parent: Widget) !Widget {
             continue;
         };
         self.list_box_count += 1;
-        var hints = std.mem.splitScalar(u8, keybind_mode.keybind_hints.get(command_name) orelse "", ',');
+        var hints = std.mem.splitScalar(u8, keybind_mode.keybind_hints().get(command_name) orelse "", ',');
         const hint = hints.first();
         self.max_desc_len = @max(self.max_desc_len, description.len + hint.len + 5);
         self.list_box_desc_max = @max(self.list_box_desc_max, description.len);

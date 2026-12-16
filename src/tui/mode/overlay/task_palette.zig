@@ -36,7 +36,7 @@ pub fn load_entries(palette: *Type) !usize {
         (try palette.entries.addOne(palette.allocator)).* = .{ .label = try palette.allocator.dupe(u8, task) };
         longest = @max(longest, task.len);
     }
-    const hints = palette.mode.keybind_hints;
+    const hints = palette.mode.keybind_hints();
     var longest_hint: usize = 0;
     longest_hint = @max(longest_hint, try add_palette_command(palette, "palette_menu_insert", hints, "Add task"));
     longest_hint = @max(longest_hint, try add_palette_command(palette, "palette_menu_delete_item", hints, "Delete task"));
@@ -129,7 +129,7 @@ pub fn on_render_list_box(palette: *Type, button: *Type.ButtonType, theme: *cons
         }
         _ = button.plane.print("{s} ", .{label_.written()}) catch {};
 
-        const hints = if (tui.input_mode()) |m| m.keybind_hints else @panic("no keybind hints");
+        const hints = if (tui.input_mode()) |m| m.keybind_hints() else @panic("no keybind hints");
         if (hints.get(command_name)) |hint|
             _ = button.plane.print_aligned_right(0, "{s} ", .{hint}) catch {};
     } else {
@@ -153,7 +153,7 @@ fn select(list_box: **Type.ListBoxType, button: *Type.ButtonType, _: Type.Pos) v
     const activate = list_box.*.opts.ctx.activate;
     list_box.*.opts.ctx.activate = .normal;
     if (entry.command) |command_name| {
-        const hints = if (tui.input_mode()) |m| m.keybind_hints else return;
+        const hints = if (tui.input_mode()) |m| m.keybind_hints() else return;
         if (hints.get(command_name)) |hint| {
             if (std.mem.eql(u8, "palette_menu_insert", command_name))
                 std.log.info("type command and press {s}", .{hint})

@@ -2930,7 +2930,7 @@ const cmds = struct {
 
     pub fn get_commands(self: *Self, ctx: Ctx) Result {
         const reply = ctx.reply orelse return;
-        const hints = if (self.input_mode_) |*mode| mode.keybind_hints else null;
+        const hints = if (self.input_mode_) |*mode| mode.keybind_hints() else null;
         for (command.registered()) |cmd_| if (cmd_) |cmd| {
             const hint = if (hints) |h| h.get(cmd.name) orelse "" else "";
             try reply.send(.{ "command", cmd.name, cmd.meta.description, cmd.meta.arguments, hint }).check();
@@ -3740,7 +3740,7 @@ fn confirm_open_directory(dir_path: []const u8, tree_path: ?[]const u8) command.
 }
 
 pub fn open_menu(menu: *const Menu, anchor: MenuPopup.Anchor, owner: ?MenuPopup.Owner) command.Result {
-    const hints = if (focused_panel_mode()) |mode| mode.keybind_hints else null;
+    const hints = if (focused_panel_mode()) |mode| mode.keybind_hints() else null;
     return open_overlay_create(MenuPopup, .empty(), .{ menu, anchor, owner, hints });
 }
 
