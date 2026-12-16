@@ -8329,12 +8329,14 @@ pub const Editor = struct {
         })) return error.InvalidSelectRangeArgument;
 
         self.cancel_all_matches();
-        self.add_match_internal(sel.begin.row + 1, sel.begin.col, sel.end.row + 1, sel.end.col);
+        var match = sel;
+        match.normalize();
+        self.add_match_internal(match.begin.row + 1, match.begin.col, match.end.row + 1, match.end.col);
         const primary = self.get_primary();
         primary.selection = sel;
         const cursor = sel.end;
         primary.cursor = cursor;
-        const range_height = sel.end.row - sel.begin.row + 1;
+        const range_height = @max(sel.begin.row, sel.end.row) - @min(sel.begin.row, sel.end.row) + 1;
         const view_height = self.view.rows;
         const scroll_cursor_min_border_distance = Buffer.View.scroll_cursor_min_border_distance;
         const offset = if (range_height > view_height - @min(view_height, scroll_cursor_min_border_distance * 2))
