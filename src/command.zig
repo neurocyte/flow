@@ -140,10 +140,7 @@ pub fn Closure(comptime T: type) type {
         }
 
         pub fn register(self: *Self) !void {
-            if (command_names.get(self.vtbl.name)) |id|
-                reAddCommand(id, &self.vtbl) catch |e| return log.err("cmd", "reAddCommand", e)
-            else
-                addCommand(&self.vtbl);
+            reAddCommand(get_name_id(self.vtbl.name), &self.vtbl) catch |e| return log.err("cmd", "reAddCommand", e);
         }
 
         pub fn unregister(self: *Self) void {
@@ -179,9 +176,18 @@ pub fn registered() []const ?*Vtable {
     return command_table().items;
 }
 
+var command_names_mutex: std.Io.Mutex = .init;
 var command_names: std.StringHashMap(ID) = std.StringHashMap(ID).init(command_table_allocator);
 var command_name_list: std.ArrayList([]const u8) = .empty;
 const command_table_allocator = std.heap.c_allocator;
+
+fn lock_command_names() void {
+    command_names_mutex.lockUncancelable(root.get_io());
+}
+
+fn unlock_command_names() void {
+    command_names_mutex.unlock(root.get_io());
+}
 
 fn assignCommandId(name: []const u8) ID {
     const owned_name = command_table_allocator.dupe(u8, name) catch |e| std.debug.panic("assignCommandId: {t}", .{e});
@@ -189,12 +195,6 @@ fn assignCommandId(name: []const u8) ID {
     command_name_list.append(command_table_allocator, owned_name) catch |e| std.debug.panic("assignCommandId: {t}", .{e});
     command_names.put(owned_name, id) catch |e| std.debug.panic("assignCommandId: {t}", .{e});
     return id;
-}
-
-fn addCommand(cmd: *Vtable) void {
-    const id = assignCommandId(cmd.name);
-    cmd.id = id;
-    setCommand(id, cmd);
 }
 
 fn reAddCommand(id: ID, cmd: *Vtable) !void {
@@ -262,14 +262,20 @@ pub fn get_id(name: []const u8) ?ID {
 }
 
 fn find_name_id(name: []const u8) ?ID {
+    lock_command_names();
+    defer unlock_command_names();
     return command_names.get(name);
 }
 
 pub fn get_name_id(name: []const u8) ID {
+    lock_command_names();
+    defer unlock_command_names();
     return command_names.get(name) orelse assignCommandId(name);
 }
 
 pub fn get_name(id: ID) ?[]const u8 {
+    lock_command_names();
+    defer unlock_command_names();
     if (tp.env.get().enabled(tp.channel.debug)) {
         const cmds = registered();
         if (id >= command_name_list.items.len)

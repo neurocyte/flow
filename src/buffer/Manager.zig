@@ -12,6 +12,7 @@ const Self = @This();
 allocator: std.mem.Allocator,
 buffers: std.StringHashMapUnmanaged(*Buffer),
 file_store: ?FileStore = null,
+retain_symlinks: bool,
 edit_set_applier: ?EditSetApplier = null,
 watched: std.AutoHashMapUnmanaged(*Buffer, []const u8) = .empty,
 next_request_id: usize = 1,
@@ -166,10 +167,11 @@ const SaveGroup = struct {
     then_on_error: bool,
 };
 
-pub fn init(allocator: std.mem.Allocator) Self {
+pub fn init(allocator: std.mem.Allocator, retain_symlinks: bool) Self {
     return .{
         .allocator = allocator,
         .buffers = .{},
+        .retain_symlinks = retain_symlinks,
     };
 }
 
@@ -875,7 +877,7 @@ fn save_in_group(self: *Self, buffer: *Buffer, options: SaveOptions, group: ?usi
 
     const id = self.new_request_id();
     const stream_started: std.Io.Timestamp = get_now();
-    var stream = try FileStore.WriteStream.start(&file_store, self.allocator, id, abs_path, content, .{ .retain_symlinks = Buffer.retain_symlinks, .expect = expect });
+    var stream = try FileStore.WriteStream.start(&file_store, self.allocator, id, abs_path, content, .{ .retain_symlinks = self.retain_symlinks, .expect = expect });
     const start_us = stream_started.durationTo(get_now()).toMicroseconds();
     errdefer {
         stream.abort(&file_store);

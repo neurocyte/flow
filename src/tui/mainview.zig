@@ -133,7 +133,7 @@ pub fn create(allocator: std.mem.Allocator) CreateError!Widget {
         .views_widget = undefined,
         .panes = undefined,
         .panes_widget = undefined,
-        .buffer_manager = Buffer.Manager.init(allocator),
+        .buffer_manager = Buffer.Manager.init(allocator, tui.config().retain_symlinks),
         .lsp_info = .init(allocator),
         .filelists = FileList.Manager.init(allocator),
         .project_view_states = .init(allocator),
@@ -985,7 +985,7 @@ const cmds = struct {
             self.filelists.reset();
             const file_store = self.buffer_manager.take_file_store();
             self.buffer_manager.deinit();
-            self.buffer_manager = Buffer.Manager.init(self.allocator);
+            self.buffer_manager = Buffer.Manager.init(self.allocator, tui.config().retain_symlinks);
             self.set_edit_set_applier();
             self.set_shown_hook();
             self.set_save_all_hook();

@@ -85,8 +85,6 @@ pub const BlameLine = struct {
     author_stamp: usize,
 };
 
-pub var retain_symlinks: bool = true;
-
 id: Id,
 arena: std.heap.ArenaAllocator,
 allocator: Allocator,

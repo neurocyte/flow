@@ -53,13 +53,24 @@ pub const Layout = union(enum) {
 
 pub var scopes: [][]const u8 = &.{};
 var scope_list: std.ArrayList([]const u8) = .empty;
+var scopes_mutex: std.Io.Mutex = .init;
+
+fn lock_scopes() void {
+    scopes_mutex.lockUncancelable(root.get_io());
+}
+
+fn unlock_scopes() void {
+    scopes_mutex.unlock(root.get_io());
+}
 
 pub const ThemeInfo = struct {
     name: []const u8,
     storage: ?Theme = null,
     storage_hash: u64 = 0,
 
-    pub fn get(self: *@This(), allocator: std.mem.Allocator) ?Theme {
+    fn get(self: *@This(), allocator: std.mem.Allocator) ?Theme {
+        lock_scopes();
+        defer unlock_scopes();
         defer scopes = scope_list.items;
         if (scope_list.capacity == 0)
             scope_list.appendSlice(allocator, &static_scopes) catch @panic("OOM get");
@@ -102,6 +113,16 @@ pub const ThemeInfo = struct {
 var themes_: ?std.StringHashMap(*ThemeInfo) = null;
 var retired_themes: std.ArrayList(Theme) = .empty;
 var theme_names_: ?[]const []const u8 = null;
+var theme_users: usize = 0;
+var themes_mutex: std.Io.Mutex = .init;
+
+fn lock_themes() void {
+    themes_mutex.lockUncancelable(root.get_io());
+}
+
+fn unlock_themes() void {
+    themes_mutex.unlock(root.get_io());
+}
 const static_themes = @import("themes").themes;
 
 fn get_themes(allocator: std.mem.Allocator) *std.StringHashMap(*ThemeInfo) {
@@ -132,7 +153,20 @@ fn get_themes(allocator: std.mem.Allocator) *std.StringHashMap(*ThemeInfo) {
     return &themes_.?;
 }
 
-pub fn deinit_themes(allocator: std.mem.Allocator) void {
+pub fn retain_themes() void {
+    lock_themes();
+    defer unlock_themes();
+    theme_users += 1;
+}
+
+pub fn release_themes(allocator: std.mem.Allocator) void {
+    lock_themes();
+    defer unlock_themes();
+    theme_users -= 1;
+    if (theme_users == 0) deinit_themes(allocator);
+}
+
+fn deinit_themes(allocator: std.mem.Allocator) void {
     if (theme_names_) |names| allocator.free(names);
     theme_names_ = null;
     if (themes_) |*themes| {
@@ -148,6 +182,8 @@ pub fn deinit_themes(allocator: std.mem.Allocator) void {
     for (retired_themes.items) |theme| free_theme(allocator, theme);
     retired_themes.deinit(allocator);
     retired_themes = .empty;
+    lock_scopes();
+    defer unlock_scopes();
     if (scope_list.items.len > static_scopes.len)
         for (scope_list.items[static_scopes.len..]) |scope| allocator.free(scope);
     scope_list.deinit(allocator);
@@ -177,6 +213,8 @@ fn get_theme_names() []const []const u8 {
 }
 
 pub fn get_theme_by_name(allocator: std.mem.Allocator, name_: []const u8) ?Theme {
+    lock_themes();
+    defer unlock_themes();
     const themes = get_themes(allocator);
     const theme = themes.get(name_) orelse return add_theme_file(allocator, name_) catch null;
     return theme.get(allocator);
@@ -201,6 +239,8 @@ fn add_theme_file(allocator: std.mem.Allocator, name_: []const u8) error{OutOfMe
 }
 
 pub fn get_next_theme_by_name(name_: []const u8) []const u8 {
+    lock_themes();
+    defer unlock_themes();
     const theme_names = get_theme_names();
     var next = false;
     for (theme_names) |theme_name| {
@@ -213,6 +253,8 @@ pub fn get_next_theme_by_name(name_: []const u8) []const u8 {
 }
 
 pub fn get_prev_theme_by_name(name_: []const u8) []const u8 {
+    lock_themes();
+    defer unlock_themes();
     const theme_names = get_theme_names();
     const last = theme_names[theme_names.len - 1];
     var prev: ?[]const u8 = null;
@@ -225,11 +267,15 @@ pub fn get_prev_theme_by_name(name_: []const u8) []const u8 {
 }
 
 pub fn list_themes() []const []const u8 {
+    lock_themes();
+    defer unlock_themes();
     return get_theme_names();
 }
 
 /// add a theme file that appeared after startup
 pub fn add_theme_name(allocator: std.mem.Allocator, name_: []const u8) error{OutOfMemory}!void {
+    lock_themes();
+    defer unlock_themes();
     const themes = get_themes(allocator);
     if (themes.contains(name_)) return;
     const theme_info = try allocator.create(ThemeInfo);
@@ -243,6 +289,8 @@ pub fn add_theme_name(allocator: std.mem.Allocator, name_: []const u8) error{Out
 
 /// free the result with vscode_theme_file.deinit.
 pub fn load_vscode_theme(allocator: std.mem.Allocator, file_path: []const u8) !Theme {
+    lock_scopes();
+    defer unlock_scopes();
     if (scope_list.capacity == 0) try scope_list.appendSlice(allocator, &static_scopes);
     defer scopes = scope_list.items;
     return vscode_theme_file.load(allocator, file_path, &scope_list);

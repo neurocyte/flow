@@ -9,7 +9,7 @@ const module_name = @typeName(@This());
 
 pub const Job = usize;
 
-var last_job: Job = 0;
+var last_job: std.atomic.Value(Job) = .init(0);
 
 pub fn create() !Worker {
     return .{ .pid = try Process.create() };
@@ -29,9 +29,9 @@ pub const Worker = struct {
     pub fn parse(self: @This(), parser: []const u8, text: *Buffer.SharedText, query_cache: *syntax.QueryCache) error{Exit}!Job {
         errdefer text.release();
         const pid = self.pid orelse return error.Exit;
-        last_job += 1;
-        try pid.send(.{ "P", last_job, parser, @intFromPtr(text), @intFromPtr(query_cache) });
-        return last_job;
+        const job = last_job.fetchAdd(1, .monotonic) + 1;
+        try pid.send(.{ "P", job, parser, @intFromPtr(text), @intFromPtr(query_cache) });
+        return job;
     }
 };
 

@@ -63,7 +63,7 @@ const Fixture = struct {
     buffers: [2]*Buffer,
 
     fn init(self: *Fixture) !void {
-        self.manager = .init(a);
+        self.manager = .init(a, true);
         const now = std.Io.Clock.real.now(std.testing.io);
         for (&self.buffers, 0..) |*buffer, i| {
             var name_buf: [16]u8 = undefined;

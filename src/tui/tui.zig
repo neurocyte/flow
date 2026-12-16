@@ -288,10 +288,10 @@ fn init(allocator: Allocator) InitError!*Self {
 
     var conf, const conf_bufs = root.read_config(@import("config"), allocator);
 
-    Buffer.retain_symlinks = conf.retain_symlinks;
-
     if (conf.start_debugger_on_crash) @import("crash").set_jit_debugger(true);
 
+    Widget.retain_themes();
+    errdefer Widget.release_themes(allocator);
     const dark_theme = Widget.get_theme_by_name(allocator, conf.theme) orelse Widget.get_theme_by_name(allocator, "dark_modern") orelse return error.UnknownTheme;
     conf.theme = dark_theme.name;
     const light_theme = Widget.get_theme_by_name(allocator, conf.light_theme) orelse Widget.get_theme_by_name(allocator, "default-light") orelse return error.UnknownTheme;
@@ -559,7 +559,7 @@ fn deinit(self: *Self) void {
     self.trace_followers.deinit(self.allocator);
     self.expired_paste_requests.deinit(self.allocator);
     if (builtin.mode == .debug) {
-        Widget.deinit_themes(self.allocator);
+        Widget.release_themes(self.allocator);
         if (self.input_mode_outer_) |*m| {
             m.deinit_command = null;
             m.deinit();
