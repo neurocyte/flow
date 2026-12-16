@@ -483,7 +483,7 @@ const cmds_ = struct {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const b = try ed.buf_for_update();
-        const root = try ed.with_cursels_mut_once_arg(b.root, surround_cursel_add, ed.allocator, ctx);
+        const root = try ed.with_cursels_mut_once_arg(b.root, surround_cursel_add, b.allocator, ctx);
         try ed.update_buf(root, ctx.now);
         ed.clamp(ctx.now);
         ed.need_render();
@@ -529,7 +529,7 @@ const cmds_ = struct {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const b = try ed.buf_for_update();
-        const root = try ed.with_cursels_mut_once_arg(b.root, replace_cursel_with_character, ed.allocator, ctx);
+        const root = try ed.with_cursels_mut_once_arg(b.root, replace_cursel_with_character, b.allocator, ctx);
         try ed.update_buf(root, ctx.now);
         ed.clamp(ctx.now);
         ed.need_render();
@@ -574,7 +574,7 @@ const cmds_ = struct {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
         const b = try ed.buf_for_update();
-        const root = try ed.with_cursels_mut_once_arg(b.root, switch_to_lowercase_cursel, ed.allocator, ctx);
+        const root = try ed.with_cursels_mut_once_arg(b.root, switch_to_lowercase_cursel, b.allocator, ctx);
         try ed.update_buf(root, ctx.now);
         ed.clamp(ctx.now);
         ed.need_render();
