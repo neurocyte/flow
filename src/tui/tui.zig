@@ -123,6 +123,7 @@ render_deadline_timer: ?tp.Cancellable = null,
 fontface_: []const u8 = "",
 fontfaces_: std.ArrayList([]const u8) = .empty,
 input_is_idle: bool = false,
+messages_handled: usize = 0,
 enable_input_idle_timer: bool = true,
 enable_mouse_idle_timer: bool = false,
 query_cache_: *syntax.QueryCache,
@@ -663,6 +664,7 @@ fn receive(self: *Self, from: tp.pid_ref, m: tp.message) tp.result {
         defer tp.restore_error(&err);
         self.deinit();
     }
+    if (!try m.match(.{ "sync", tp.more })) self.messages_handled +%= 1;
 
     self.receive_safe(from, m) catch |e| {
         if (std.mem.eql(u8, "normal", tp.error_text()))
@@ -742,6 +744,14 @@ fn receive_safe(self: *Self, from: tp.pid_ref, m: tp.message) !void {
     }
     if (!self.delayed_init_done and try m.match(.{ "cmd", tp.any, tp.any, .{ "reply", tp.more } }))
         return self.on_init.post_raw(m);
+    var sync_count: usize = 0;
+    if (try m.match(.{ "sync", tp.extract(&sync_count), tp.extract(&reply.piid), tp.extract(&reply.id) })) {
+        if (sync_count == self.messages_handled) {
+            _ = reply.send("ok");
+            return;
+        }
+        return tp.self_pid().send(.{ "sync", self.messages_handled, reply.piid, reply.id });
+    }
     var async_response = false;
     if (try m.match(.{ "cmd", tp.extract(&cmd), tp.extract_cbor(&arg), .{ "reply", tp.extract(&reply.piid), tp.extract(&reply.id) } })) {
         ctx.args = .{ .buf = arg };
@@ -2907,6 +2917,15 @@ const cmds = struct {
         for (instances) |instance| try reply.send(.{ "actor", instance.id, instance.name }).check();
     }
     pub const get_actors_meta: Meta = .{};
+
+    /// replies "ok" after tui handled every message that was queued before
+    /// the sync, and every message queue by those message handlers
+    pub fn sync(self: *Self, ctx: Ctx) Result {
+        const reply = ctx.reply orelse return;
+        try tp.self_pid().send(.{ "sync", self.messages_handled, reply.piid, reply.id });
+        ctx.set_async_response();
+    }
+    pub const sync_meta: Meta = .{};
 
     pub fn get_commands(self: *Self, ctx: Ctx) Result {
         const reply = ctx.reply orelse return;
