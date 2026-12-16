@@ -24,7 +24,7 @@ pub const placement = .top_right;
 pub const Entry = struct {
     label: []const u8,
     range: ed.Selection,
-    cbor: []const u8,
+    cbor: cbor.Raw,
 };
 
 pub const ValueType = struct {
@@ -43,8 +43,8 @@ pub fn load_entries(palette: *Type) !usize {
     palette.value.view = editor.view;
     var iter: []const u8 = mv.symbols.items;
     while (iter.len > 0) {
-        var cbor_item: []const u8 = undefined;
-        if (!try cbor.matchValue(&iter, cbor.extract_cbor(&cbor_item))) return error.BadCompletion;
+        var cbor_item: cbor.Raw = .empty;
+        if (!try cbor.matchValue(&iter, cbor.extract(&cbor_item))) return error.BadCompletion;
         const label_, _, _, const sel, _ = get_values(cbor_item);
         const label_len_ = tui.egc_chunk_width(label_, 0, 1);
         (try palette.entries.addOne(palette.allocator)).* = .{ .cbor = cbor_item, .label = label_, .range = sel };
@@ -75,19 +75,19 @@ pub fn add_list_box_entry(palette: *Type, entry: *Entry, matches: ?[]const usize
     var value: std.Io.Writer.Allocating = .init(palette.allocator);
     defer value.deinit();
     const writer = &value.writer;
-    try writer.writeAll(entry.cbor);
+    try cbor.writeValue(writer, entry.cbor);
     try cbor.writeValue(writer, matches orelse &[_]usize{});
     try palette.list_box.add_item_with_handler(value.written(), select);
     palette.items += 1;
 }
 
 pub fn on_render_list_box(_: *Type, button: *Type.ButtonType, theme: *const Widget.Theme, selected: bool) bool {
-    var item_cbor: []const u8 = undefined;
-    var matches_cbor: []const u8 = undefined;
+    var item_cbor: cbor.Raw = .empty;
+    var matches_cbor: cbor.Raw = .empty;
 
     var iter = button.opts.label;
-    if (!(cbor.matchValue(&iter, cbor.extract_cbor(&item_cbor)) catch false)) return false;
-    if (!(cbor.matchValue(&iter, cbor.extract_cbor(&matches_cbor)) catch false)) return false;
+    if (!(cbor.matchValue(&iter, cbor.extract(&item_cbor)) catch false)) return false;
+    if (!(cbor.matchValue(&iter, cbor.extract(&matches_cbor)) catch false)) return false;
 
     const label_, const container, const kind, _, const indent = get_values(item_cbor);
     const icon_: []const u8 = kind.icon();
@@ -108,16 +108,18 @@ pub fn on_render_list_box(_: *Type, button: *Type.ButtonType, theme: *const Widg
         &.{},
         &.{},
         if (container.len > 0) " → " else &.{},
+        &.{},
+        0,
     );
 }
 
-fn get_values(item_cbor: []const u8) struct { []const u8, []const u8, SymbolKind, ed.Selection, u8 } {
+fn get_values(item_cbor: cbor.Raw) struct { []const u8, []const u8, SymbolKind, ed.Selection, u8 } {
     var label_: []const u8 = "";
     var container: []const u8 = "";
     var kind: u8 = 0;
     var depth: u8 = 0;
     var range: ed.Selection = .{};
-    _ = cbor.match(item_cbor, .{
+    _ = cbor.match(item_cbor.bytes, .{
         cbor.any, // file_path
         cbor.extract(&label_), // name
         cbor.extract(&container), // parent_name
@@ -154,7 +156,7 @@ fn select(list_box: **Type.ListBoxType, button: *Type.ButtonType, _: Type.Pos) v
     const self = list_box.*.opts.ctx;
     const editor = tui.get_active_editor() orelse return;
     editor.clear_matches();
-    _, _, _, const sel, _ = get_values(button.opts.label);
+    _, _, _, const sel, _ = get_values(.{ .bytes = button.opts.label });
     tp.self_pid().send(.{ "cmd", "exit_overlay_mode" }) catch |e| list_box.*.opts.ctx.logger.err(module_name, e);
     switch (self.activate) {
         .normal => tp.self_pid().send(.{ "cmd", "goto_line_and_column", .{
@@ -172,7 +174,7 @@ fn select(list_box: **Type.ListBoxType, button: *Type.ButtonType, _: Type.Pos) v
 
 pub fn updated(palette: *Type, button_: ?*Type.ButtonType) !void {
     const button = button_ orelse return cancel(palette, .empty());
-    _, _, _, const sel, _ = get_values(button.opts.label);
+    _, _, _, const sel, _ = get_values(.{ .bytes = button.opts.label });
     tp.self_pid().send(.{ "cmd", "focus_on_range", .{ sel.begin.row, sel.begin.col, sel.end.row, sel.end.col } }) catch {};
 }
 

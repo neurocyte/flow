@@ -517,11 +517,15 @@
             ["ctrl+shift+enter", "palette_menu_insert_alternate"],
             ["tab", "palette_menu_complete"],
             ["delete", "palette_menu_delete_item"],
-            ["backspace", "overlay_delete_backwards"]
+            ["backspace", "overlay_delete_backwards"],
+            ["left_shift", "palette_menu_preview_alternate"],
+            ["right_shift", "palette_menu_preview_alternate"]
         ],
         "release": [
             ["left_control", "palette_menu_activate_quick"],
-            ["right_control", "palette_menu_activate_quick"]
+            ["right_control", "palette_menu_activate_quick"],
+            ["left_shift", "palette_menu_preview_alternate", "normal"],
+            ["right_shift", "palette_menu_preview_alternate", "normal"]
         ]
     },
     "overlay/vcs_status": {
@@ -594,6 +598,7 @@
             ["up", "palette_menu_up"],
             ["down", "palette_menu_down"],
             ["enter", "palette_menu_activate"],
+            ["shift+enter", "palette_menu_activate_alternate"],
             ["tab", "palette_menu_complete"]
         ]
     },

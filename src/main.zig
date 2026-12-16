@@ -117,7 +117,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
             .title = "Set the initial terminal window title",
             .full_window = "Start terminal as a full window panel",
             .passthrough = "Start terminal in passthrough mode",
-            .exec_file = "Execute commands from a file",
+            .exec_file = "Execute commands from a file (- reads from stdin)",
             .literal = "Disable :LINE and +LINE syntax",
             .scratch = "Open a scratch (temporary) buffer on start",
             .new_file = "Create a new untitled file on start",
@@ -273,7 +273,10 @@ pub fn main(init: std.process.Init) anyerror!u8 {
         }
         args.connect = "disable";
     }
-    var script: ?ScriptExecutor.Script = if (args.exec_file) |file_name|
+    const stdin_script = if (args.exec_file) |file_name| std.mem.eql(u8, file_name, "-") else false;
+    var script: ?ScriptExecutor.Script = if (stdin_script)
+        null
+    else if (args.exec_file) |file_name|
         load_script_file(a, file_name)
     else if (args.exec) |text|
         try ScriptExecutor.parse_exec(a, text)
@@ -414,7 +417,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     const log_proc = try log.spawn(&ctx, a, env);
     defer log_proc.deinit();
     log.set_std_log_pid(log_proc.ref());
-    if (args.json or args.cbor or script != null) try log_proc.send(.{ "stdout", "stderr" });
+    if (args.json or args.cbor or script != null or stdin_script) try log_proc.send(.{ "stdout", "stderr" });
     defer log.set_std_log_pid(null);
 
     env.set("no-persist", args.no_persist);
@@ -466,7 +469,11 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     const connect = if (args.connect) |name|
         if (std.mem.eql(u8, name, "disable")) null else name
     else if (vars.Flow.SOCKET.get(&connect_env_var)) |v| if (v.len > 0) v else null else null;
-    const stdin_input = if (args.no_stdin) null else StdinReader.detect(io);
+    const script_input = if (stdin_script) StdinReader.detect(io) orelse {
+        std.debug.print("--exec-file -: stdin is not a pipe or a file\n", .{});
+        exit(1);
+    } else null;
+    const stdin_input = if (args.no_stdin or stdin_script) null else StdinReader.detect(io);
     StdinReader.restore_console_input();
     const create_buffer = stdin_input != null or args.new_file or args.scratch or args.file_name != null;
     if (args.language) |s| if (!create_buffer) env.str_set("language", s);
@@ -555,7 +562,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
         };
     }
 
-    if (connect != null and args.project == null and links.items.len == 0 and script == null and
+    if (connect != null and args.project == null and links.items.len == 0 and script == null and !stdin_script and
         !create_buffer and !args.dark and !args.light and !args.run_in_terminal)
     {
         std.debug.print("nothing to do\n", .{});
@@ -569,7 +576,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
             .verbose = args.log_stdout,
             .terminal = terminal,
             .focus_mode = if (terminal == null or args.no_focus) .never else if (args.focus) .always else if (args.hidden) .never else .auto,
-            .output = if (script != null) output orelse .{ .writer = stdout, .format = .text } else null,
+            .output = if (script != null or stdin_script) output orelse .{ .writer = stdout, .format = .text } else null,
             .when_done = if (args.keep_open) .keep_open else .disconnect,
             .io = io,
         })).pid.?;
@@ -640,6 +647,8 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     var exec_eh = thespian.make_exit_handler({}, ignore_exit_status);
     var disconnect_buf: [16]u8 = undefined;
     const then_disconnect: ?thespian.message = if (connect != null) try thespian.message.fmtbuf(&disconnect_buf, .{"disconnect"}) else null;
+    var failed_buf: [16]u8 = undefined;
+    const on_failed: ?thespian.message = if (connect != null) try thespian.message.fmtbuf(&failed_buf, .{"failed"}) else null;
     const kind: enum { new_file, scratch, stdin, file } = if (args.new_file)
         .new_file
     else if (args.scratch)
@@ -683,7 +692,9 @@ pub fn main(init: std.process.Init) anyerror!u8 {
             else
                 try main_proc.send(.{ "cmd", "create_buffer", .{ kind, file_name, language, visibility } });
         }
-        if (script) |s| {
+        if (script_input) |input| {
+            try StdinReader.spawn_script(a, &ctx, &exec_eh, env, main_proc.ref(), input, on_failed, then_disconnect);
+        } else if (script) |s| {
             script = null;
             try ScriptExecutor.spawn(a, &ctx, &exec_eh, env, main_proc.ref(), s, then_disconnect);
         } else if (then_disconnect) |m|

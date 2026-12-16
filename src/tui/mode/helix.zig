@@ -257,14 +257,39 @@ const cmds_ = struct {
     pub const extend_line_below_meta: Meta = .{ .arguments = &.{.integer}, .description = "Select current line, if already selected, extend to next line" };
 
     pub fn move_next_word_start(_: *void, ctx: Ctx) Result {
-        try move_to_word(ctx, Editor.move_cursor_word_right_vim);
+        try move_to_word(ctx, move_cursor_word_right_helix);
     }
     pub const move_next_word_start_meta: Meta = .{ .description = "Move next word start", .arguments = &.{.integer} };
 
     pub fn extend_next_word_start(_: *void, ctx: Ctx) Result {
-        try extend_to_word(ctx, Editor.move_cursor_word_right_vim);
+        try extend_to_word(ctx, move_cursor_word_right_helix);
     }
     pub const extend_next_word_start_meta: Meta = .{ .description = "Extend next word start", .arguments = &.{.integer} };
+
+    pub fn goto_line_helix(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        try ed.send_editor_jump_source();
+        var line: usize = 0;
+        _ = ctx.args.match(.{tp.extract(&line)}) catch false;
+        const root = ed.buf_root() catch return;
+        const primary = ed.get_primary();
+        try primary.cursor.move_to(root, line -| 1, primary.cursor.col, ed.metrics);
+        ed.clamp(ctx.now);
+        try ed.send_editor_jump_destination();
+    }
+    pub const goto_line_helix_meta: Meta = .{ .description = "Go to line (helix)", .arguments = &.{.integer} };
+
+    pub fn select_to_line_helix(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        try ed.send_editor_jump_source();
+        const root = ed.buf_root() catch return;
+        ed.with_selections_const_arg(root, move_cursor_to_line_helix, ctx) catch {};
+        ed.clamp(ctx.now);
+        try ed.send_editor_jump_destination();
+    }
+    pub const select_to_line_helix_meta: Meta = .{ .arguments = &.{.integer} };
 
     pub fn move_next_long_word_start(_: *void, ctx: Ctx) Result {
         try move_to_word(ctx, move_cursor_long_word_right);
@@ -842,6 +867,33 @@ fn move_cursor_find_egc_beyond_eol(root: Buffer.Root, cursor: *Cursor, ctx: comm
     move(root, cursor, metrics, ctx);
 }
 
+fn is_word_boundary_left_helix(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
+    if (Editor.is_whitespace_at_cursor(root, cursor, metrics)) return false;
+    var next = cursor.*;
+    next.move_left(root, metrics) catch return true;
+    if (Editor.is_whitespace_at_cursor(root, &next, metrics)) return true;
+    return Editor.is_non_word_char_at_cursor(root, cursor, metrics) != Editor.is_non_word_char_at_cursor(root, &next, metrics);
+}
+
+fn is_word_boundary_right_helix(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
+    if (Editor.is_whitespace_at_cursor(root, cursor, metrics)) return false;
+    var next = cursor.*;
+    next.move_right(root, metrics) catch return true;
+    if (Editor.is_whitespace_at_cursor(root, &next, metrics)) return true;
+    return Editor.is_non_word_char_at_cursor(root, cursor, metrics) != Editor.is_non_word_char_at_cursor(root, &next, metrics);
+}
+
+fn move_cursor_word_right_helix(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try cursor.move_right(root, metrics);
+    Editor.move_cursor_right_until(root, cursor, is_word_boundary_left_helix, metrics);
+}
+
+fn move_cursor_to_line_helix(root: Buffer.Root, cursor: *Cursor, ctx: command.Context, metrics: Buffer.Metrics) error{Stop}!void {
+    var line: usize = 0;
+    _ = ctx.args.match(.{tp.extract(&line)}) catch false;
+    try cursor.move_to(root, line -| 1, cursor.col, metrics);
+}
+
 fn move_cursor_word_left_helix(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
     try Editor.move_cursor_left(root, cursor, metrics);
 
@@ -948,7 +1000,7 @@ fn move_noop(_: Buffer.Root, _: *Cursor, _: Buffer.Metrics) error{Stop}!void {}
 
 fn move_cursor_word_right_end_helix(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
     try Editor.move_cursor_right(root, cursor, metrics);
-    Editor.move_cursor_right_until(root, cursor, Editor.is_word_boundary_right_vim, metrics);
+    Editor.move_cursor_right_until(root, cursor, is_word_boundary_right_helix, metrics);
     try cursor.move_right(root, metrics);
 }
 
@@ -1341,6 +1393,7 @@ pub const test_internal = struct {
     pub const move_cursor_long_word_right = private.move_cursor_long_word_right;
     pub const move_cursor_long_word_left = private.move_cursor_long_word_left;
     pub const move_cursor_long_word_right_end = private.move_cursor_long_word_right_end;
+    pub const move_cursor_word_right_helix = private.move_cursor_word_right_helix;
     pub const move_cursor_word_left_helix = private.move_cursor_word_left_helix;
     pub const move_cursor_word_right_end_helix = private.move_cursor_word_right_end_helix;
     pub const move_cursor_to_char_left_beyond_eol = private.move_cursor_to_char_left_beyond_eol;

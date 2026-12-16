@@ -728,12 +728,21 @@ fn renderGlyph(
         rect.size.width = x1 - x0;
     }
 
-    const transform: c.CGAffineTransform = if (constraint.doesAnything())
-        constrainedTransform(rect, shear, constraint, constraint_width, metrics, buf_h_f, cell_ascent_px)
+    const overflows = split == .single and !constraint.doesAnything() and
+        glyphOverflowsCell(face, glyph, cell_size.x);
+    const effective_constraint: glyph_constraint.Constraint = if (overflows) .{ .size = .fit } else constraint;
+    const transform: c.CGAffineTransform = if (effective_constraint.doesAnything())
+        constrainedTransform(rect, shear, effective_constraint, constraint_width, metrics, buf_h_f, cell_ascent_px)
     else
         naturalTransform(rect, shear, split, buf_w_f, buf_h_f, cell_ascent_px);
 
     return self.drawGlyph(face, glyph, transform, .alpha, cell_size, staging_buf);
+}
+
+fn glyphOverflowsCell(face: c.Ref, glyph: c.CGGlyph, cell_w: u16) bool {
+    const glyphs = [_]c.CGGlyph{glyph};
+    const adv = c.CTFontGetAdvancesForGlyphs(face, 0, &glyphs, null, 1);
+    return adv > @as(f64, @floatFromInt(cell_w)) * 1.2;
 }
 
 /// place the glyph on its baseline at its natural size

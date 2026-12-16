@@ -589,6 +589,11 @@ fn fallbackResolver(self: *const Self) ?*FallbackResolver {
     return fb;
 }
 
+fn glyphOverflowsCell(tt: *const TrueType, glyph: TrueType.GlyphIndex, scale: f32, cell_w: u16) bool {
+    const adv = @as(f32, @floatFromInt(tt.glyphHMetrics(glyph).advance_width)) * scale;
+    return adv > @as(f32, @floatFromInt(cell_w)) * 1.2;
+}
+
 fn rasterizeGlyph(
     allocator: std.mem.Allocator,
     scratch: *std.ArrayList(u8),
@@ -606,7 +611,10 @@ fn rasterizeGlyph(
     const buf_w: i32 = @as(i32, @intCast(cell_size.x)) * 2;
     const buf_h: i32 = @intCast(cell_size.y);
 
-    if (constraint.doesAnything()) {
+    const overflows = split == .single and !constraint.doesAnything() and
+        glyphOverflowsCell(tt, glyph, scale, cell_size.x);
+    const effective_constraint: glyph_constraint.Constraint = if (overflows) .{ .size = .fit } else constraint;
+    if (effective_constraint.doesAnything()) {
         const box = tt.glyphBitmapBox(glyph, scale, scale);
         const rect_w: f64 = @floatFromInt(@as(i32, box.x1) - @as(i32, box.x0));
         const rect_h: f64 = @floatFromInt(@as(i32, box.y1) - @as(i32, box.y0));
@@ -615,7 +623,7 @@ fn rasterizeGlyph(
             const rect_y: f64 = @floatFromInt(-@as(i32, box.y1));
             const baseline_from_bottom: f64 = @as(f64, @floatFromInt(cell_size.y)) -
                 @as(f64, @floatFromInt(ascent_px));
-            const cg = constraint.constrain(.{
+            const cg = effective_constraint.constrain(.{
                 .width = rect_w,
                 .height = rect_h,
                 .x = rect_x,
@@ -624,7 +632,7 @@ fn rasterizeGlyph(
 
             const cell_w_f: f64 = @floatFromInt(metrics.cell_width);
             var gx: f64 = cg.x;
-            if (constraint.size != .stretch and metrics.face_width < cell_w_f)
+            if (effective_constraint.size != .stretch and metrics.face_width < cell_w_f)
                 gx += @round((cell_w_f - metrics.face_width) / 2.0);
 
             const sx: f32 = scale * @as(f32, @floatCast(cg.width / rect_w));

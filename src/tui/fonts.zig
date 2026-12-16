@@ -243,7 +243,13 @@ pub const font_test_text: []const u8 =
     \\xx🖐xx
     \\xx🖐 xx
     \\
-    \\ recommended fonts for terminals with no nerdfont fallback support (e.g. flow-gui):
+    \\Ambiguous width glyphs (wide in some fonts):
+    \\①②③④⑤⑩⑳⑴⒇⒈⒛⓫⓴⓵⓾㉈㉏
+    \\① ② ③ ④ ⑤ ⑩ ⑳ ⑴ ⒇ ⒈ ⒛ ⓫ ⓴ ⓵ ⓾ ㉈ ㉏
+    \\…‥‰‱※⁂⁓
+    \\… ‥ ‰ ‱ ※ ⁂ ⁓
+    \\
+    \\ recommended fonts for terminals with no nerdfont fallback support (flow-gui has nerdfont support built in):
     \\
     \\ "IosevkaTerm Nerd Font" => https://github.com/ryanoasis/nerd-fonts/releases/download/v3.3.0/IosevkaTerm.zip
     \\ "Cascadia Code NF" => https://github.com/microsoft/cascadia-code/releases/download/v2407.24/CascadiaCode-2407.24.zip

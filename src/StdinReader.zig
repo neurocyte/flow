@@ -304,6 +304,203 @@ const Process = struct {
     }
 };
 
+/// run a script read from stdin
+pub fn spawn_script(allocator: std.mem.Allocator, ctx: *tp.context, eh: anytype, env: ?tp.env, target: tp.pid_ref, input: Input, failed: ?tp.message, then: ?tp.message) !void {
+    const args = try ScriptProcess.Args.init(allocator, target, input, failed, then);
+    errdefer args.deinit();
+    const pid = try ctx.spawn_link(args, ScriptProcess.start, module_name ++ ".script", eh, env);
+    pid.deinit();
+}
+
+const ScriptProcess = struct {
+    allocator: std.mem.Allocator,
+    target: tp.pid,
+    input: Input,
+    failed: ?[]const u8,
+    then: ?[]const u8,
+    fd_watcher: ?tp.file_descriptor = null,
+    windows_reader: ?*WindowsReader = null,
+    read_buf: [chunk_size]u8 = undefined,
+    pending: std.ArrayList(u8) = .empty,
+    lineno: usize = 0,
+    running: ?ScriptExecutor.Command = null,
+    next_id: u64 = 1,
+    input_state: enum { reading, done } = .reading,
+    receiver: tp.Receiver(*@This()),
+
+    const Args = struct {
+        allocator: std.mem.Allocator,
+        target: tp.pid,
+        input: Input,
+        failed: ?[]const u8,
+        then: ?[]const u8,
+
+        fn init(allocator: std.mem.Allocator, target: tp.pid_ref, input: Input, failed: ?tp.message, then: ?tp.message) !Args {
+            const failed_owned = if (failed) |m| try allocator.dupe(u8, m.buf) else null;
+            errdefer if (failed_owned) |m| allocator.free(m);
+            const then_owned = if (then) |m| try allocator.dupe(u8, m.buf) else null;
+            return .{ .allocator = allocator, .target = target.clone(), .input = input, .failed = failed_owned, .then = then_owned };
+        }
+
+        fn deinit(self: Args) void {
+            self.target.deinit();
+            if (self.failed) |failed| self.allocator.free(failed);
+            if (self.then) |then| self.allocator.free(then);
+        }
+    };
+
+    fn start(args: Args) tp.result {
+        return init(args) catch |e| {
+            log.err("start failed: {t}", .{e});
+            return tp.exit_error(e, @errorReturnTrace());
+        };
+    }
+
+    fn init(args: Args) !void {
+        const self = args.allocator.create(@This()) catch |e| {
+            args.deinit();
+            return e;
+        };
+        self.* = .{
+            .allocator = args.allocator,
+            .target = args.target,
+            .input = args.input,
+            .failed = args.failed,
+            .then = args.then,
+            .receiver = .init(receive_fn, @This().deinit, self),
+        };
+        errdefer self.deinit();
+        _ = tp.set_trap(true);
+        try self.target.link();
+        try self.read_next();
+        tp.receive(&self.receiver);
+    }
+
+    fn deinit(self: *@This()) void {
+        if (builtin.os.tag == .windows) {
+            if (self.windows_reader) |reader| reader.stop();
+        } else if (self.fd_watcher) |fd_watcher| fd_watcher.deinit();
+        self.target.deinit();
+        if (self.failed) |failed| self.allocator.free(failed);
+        if (self.then) |then| self.allocator.free(then);
+        self.pending.deinit(self.allocator);
+        if (self.running) |command| command.deinit(self.allocator);
+        self.allocator.destroy(self);
+    }
+
+    fn receive_fn(self: *@This(), from: tp.pid_ref, m: tp.message) tp.result {
+        return self.receive(from, m) catch |e| {
+            self.send_then();
+            return tp.exit_error(e, @errorReturnTrace());
+        };
+    }
+
+    fn receive(self: *@This(), from: tp.pid_ref, m: tp.message) !void {
+        var id: u64 = 0;
+        var exit_msg: cbor.Raw = .empty;
+        var reason: []const u8 = "";
+        var err_code: i64 = 0;
+        var err_msg: []const u8 = "";
+        var bytes: []const u8 = "";
+
+        if (try m.match(.{ "reply", tp.extract(&id), "ok" })) {
+            if (id != self.next_id - 1) return;
+            if (self.running) |command| command.deinit(self.allocator);
+            self.running = null;
+            return self.run_next();
+        } else if (try m.match(.{ "reply", tp.extract(&id), .{ "error", tp.extract(&exit_msg) } })) {
+            if (id != self.next_id - 1) return;
+            const name = if (self.running) |command| command.name else "";
+            var buf: [256]u8 = undefined;
+            if (!try cbor.match(exit_msg.bytes, .{ "exit", cbor.extract(&reason), cbor.more }))
+                reason = (tp.message{ .buf = exit_msg.bytes }).to_json(&buf) catch "(unknown)";
+            log.err("{s} failed: {s}", .{ name, reason });
+            return self.finish();
+        } else if (try m.match(.{"read_next"})) {
+            return self.read_next();
+        } else if (try m.match(.{ "fd", "stdin", "read_ready" })) {
+            return self.read_chunk();
+        } else if (try m.match(.{ "fd", "stdin", "read_error", tp.extract(&err_code), tp.extract(&err_msg) }) or
+            try m.match(.{ "stream", "stdin", "read_error", tp.extract(&err_code), tp.extract(&err_msg) }))
+        {
+            log.err("read failed: {s}", .{err_msg});
+            return self.finish();
+        } else if (try m.match(.{ "stream", "stdin", "read_complete", tp.extract(&bytes) })) {
+            return self.add_input(bytes);
+        } else if (try m.match(.{ "exit", tp.more })) {
+            if (from.instance_id() == self.target.instance_id()) return tp.exit_normal();
+        }
+    }
+
+    fn read_next(self: *@This()) !void {
+        if (builtin.os.tag == .windows) {
+            if (self.windows_reader == null)
+                self.windows_reader = try WindowsReader.start(self.allocator, self.input.handle);
+            return self.windows_reader.?.next.set(root.get_io());
+        }
+        switch (self.input.kind) {
+            .file => return tp.self_pid().send(.{ "fd", "stdin", "read_ready" }),
+            .pipe => {
+                if (self.fd_watcher == null)
+                    self.fd_watcher = try tp.file_descriptor.init("stdin", self.input.handle);
+                try self.fd_watcher.?.wait_read();
+            },
+        }
+    }
+
+    fn read_chunk(self: *@This()) !void {
+        if (builtin.os.tag == .windows) return self.finish();
+        const n = std.posix.read(self.input.handle, &self.read_buf) catch |e| {
+            log.err("read failed: {t}", .{e});
+            return self.finish();
+        };
+        return self.add_input(self.read_buf[0..n]);
+    }
+
+    fn add_input(self: *@This(), bytes: []const u8) !void {
+        if (bytes.len == 0) {
+            self.input_state = .done;
+            return self.run_next();
+        }
+        try self.pending.appendSlice(self.allocator, bytes);
+        try self.run_next();
+        return self.read_next();
+    }
+
+    fn run_next(self: *@This()) !void {
+        while (self.running == null) {
+            const pending = self.pending.items;
+            const end = std.mem.indexOfScalar(u8, pending, '\n') orelse switch (self.input_state) {
+                .reading => return,
+                .done => if (pending.len == 0) return self.finish() else pending.len,
+            };
+            self.lineno += 1;
+            const command = ScriptExecutor.parse_line(self.allocator, pending[0..end]) catch |e| {
+                log.err("stdin:{d}: {t}: {s}", .{ self.lineno, e, std.mem.trim(u8, pending[0..end], " \t\r") });
+                if (self.failed) |failed| self.target.send_raw(.{ .buf = failed }) catch {};
+                return self.finish();
+            };
+            self.pending.replaceRangeAssumeCapacity(0, @min(end + 1, pending.len), &.{});
+            self.running = command orelse continue;
+            const id = self.next_id;
+            self.next_id += 1;
+            try self.target.send(.{ "cmd", self.running.?.name, cbor.Raw{ .bytes = self.running.?.args }, .{ "reply", tp.self_pid().instance_id(), id } });
+        }
+    }
+
+    fn finish(self: *@This()) error{Exit} {
+        self.send_then();
+        return tp.exit_normal();
+    }
+
+    fn send_then(self: *@This()) void {
+        const then = self.then orelse return;
+        self.then = null;
+        defer self.allocator.free(then);
+        self.target.send_raw(.{ .buf = then }) catch {};
+    }
+};
+
 const WindowsReader = struct {
     allocator: std.mem.Allocator,
     handle: std.os.windows.HANDLE,

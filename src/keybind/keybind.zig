@@ -104,6 +104,7 @@ const Handler = struct {
             .line_numbers = self.bindings.line_numbers,
             .cursor_shape = self.bindings.cursor_shape,
             .selection_style = self.bindings.selection_style,
+            .mouse = self.bindings.mouse,
             .init_command = self.bindings.init_command,
             .deinit_command = self.bindings.deinit_command,
             .insert_command = try allocator.dupe(u8, insert_command),
@@ -129,6 +130,7 @@ const Handler = struct {
         mode_.line_numbers = self.bindings.line_numbers;
         mode_.cursor_shape = self.bindings.cursor_shape;
         mode_.selection_style = self.bindings.selection_style;
+        mode_.mouse = self.bindings.mouse;
         mode_.init_command = self.bindings.init_command;
         mode_.deinit_command = self.bindings.deinit_command;
         if (mode_.init_command) |init_command| init_command.execute_const();
@@ -139,6 +141,13 @@ const Handler = struct {
     pub fn receive(self: *@This(), from: tp.pid_ref, m: tp.message) error{Exit}!bool {
         return self.bindings.receive(from, m);
     }
+};
+
+pub const MouseCommands = struct {
+    click: ?[]const u8 = null,
+    double_click: ?[]const u8 = null,
+    triple_click: ?[]const u8 = null,
+    drag: ?[]const u8 = null,
 };
 
 pub const Mode = struct {
@@ -153,6 +162,7 @@ pub const Mode = struct {
     keybind_hints: *const KeybindHints,
     cursor_shape: ?CursorShape = null,
     selection_style: SelectionStyle,
+    mouse: MouseCommands = .{},
     init_command: ?Command = null,
     deinit_command: ?Command = null,
     initialized: bool = false,
@@ -189,6 +199,7 @@ pub const Mode = struct {
         self.keybind_hints = &.{};
         self.cursor_shape = null;
         self.selection_style = .normal;
+        self.mouse = .{};
         self.init_command = null;
         self.deinit_command = null;
         self.initialized = false;
@@ -859,6 +870,7 @@ const BindingSet = struct {
     line_numbers: LineNumbers = .inherit,
     cursor_shape: ?CursorShape = null,
     selection_style: SelectionStyle,
+    mouse: MouseCommands = .{},
     insert_command: []const u8 = "",
     hints_map: KeybindHints = .{},
     init_command: ?Command = null,
@@ -888,6 +900,10 @@ const BindingSet = struct {
             selection: ?SelectionStyle = null,
             init_command: ?[]const std.json.Value = null,
             deinit_command: ?[]const std.json.Value = null,
+            mouse_click: ?[]const u8 = null,
+            mouse_double_click: ?[]const u8 = null,
+            mouse_triple_click: ?[]const u8 = null,
+            mouse_drag: ?[]const u8 = null,
         };
         const parsed = try std.json.parseFromValue(JsonConfig, allocator, mode_bindings, .{
             .ignore_unknown_fields = true,
@@ -901,6 +917,11 @@ const BindingSet = struct {
         self.line_numbers = parsed.value.line_numbers orelse if (inh) |f| f.line_numbers else .inherit;
         self.cursor_shape = parsed.value.cursor orelse if (inh) |f| f.cursor_shape else null;
         self.selection_style = parsed.value.selection orelse if (inh) |f| f.selection_style else .normal;
+        inline for (.{ "click", "double_click", "triple_click", "drag" }) |field| {
+            @field(self.mouse, field) = if (@field(parsed.value, "mouse_" ++ field)) |name|
+                try allocator.dupe(u8, name)
+            else if (inh) |f| @field(f.mouse, field) else null;
+        }
         if (parsed.value.init_command) |cmd|
             self.init_command = try Command.load(allocator, cmd)
         else if (inh) |f| {
@@ -1137,6 +1158,7 @@ const BindingSet = struct {
         self.global_bindings = fallback.global_bindings;
         self.line_numbers = fallback.line_numbers;
         self.cursor_shape = fallback.cursor_shape;
+        self.mouse = fallback.mouse;
         self.init_command = fallback.init_command;
         self.deinit_command = fallback.deinit_command;
         for (fallback.press.items) |binding| try self.press.append(allocator, binding);
@@ -1672,6 +1694,10 @@ pub fn current_integer_argument() ?usize {
 
 pub fn clear_integer_argument() void {
     integer_argument = null;
+}
+
+pub fn set_integer_argument(value: ?usize) void {
+    integer_argument = value;
 }
 
 const expectEqual = std.testing.expectEqual;
@@ -2475,4 +2501,14 @@ test "binding filters follow the filter options" {
     try std.testing.expectEqualStrings("mac_paste", (try test_command_for(normal, "super+v")).?);
     try std.testing.expect((try test_command_for(normal, "super+c")) == null);
     try std.testing.expect((try test_command_for(normal, "super+t")) == null);
+}
+
+test "mouse command fields load per mode" {
+    const bs = try test_bindings(
+        \\ "normal": { "mouse_click": "click_cmd", "mouse_drag": "drag_cmd", "press": [] }
+    );
+    try std.testing.expectEqualStrings("click_cmd", bs.mouse.click.?);
+    try std.testing.expectEqualStrings("drag_cmd", bs.mouse.drag.?);
+    try std.testing.expect(bs.mouse.double_click == null);
+    try std.testing.expect(bs.mouse.triple_click == null);
 }

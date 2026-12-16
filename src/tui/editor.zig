@@ -18,6 +18,7 @@ const file_link = @import("file_link");
 const syntax_validator = @import("syntax_validator");
 const richdoc = @import("richdoc");
 const jump_labels = @import("jump_labels.zig");
+const SmallRaw = @import("cbor_sso").SmallRaw;
 
 const Plane = @import("renderer").Plane;
 const Cell = @import("renderer").Cell;
@@ -50,6 +51,8 @@ const link_dispatch = @import("link_dispatch.zig");
 const ScrollAnimation = @import("ScrollAnimation.zig");
 
 pub const Cursor = Buffer.Cursor;
+const lsp_types = @import("lsp_types");
+const CompletionProviders = @import("CompletionProviders.zig");
 pub const View = Buffer.View;
 pub const Selection = Buffer.Selection;
 
@@ -144,6 +147,7 @@ const FocusedLines = struct {
 pub const CurSel = struct {
     cursor: Cursor = Cursor{},
     selection: ?Selection = null,
+    meta: SmallRaw = .empty,
 
     const List = std.ArrayList(?Self);
     const Self = @This();
@@ -159,6 +163,14 @@ pub const CurSel = struct {
     pub fn enable_selection(self: *Self, root: Buffer.Root, metrics: Buffer.Metrics) *Selection {
         self.selection = self.to_selection(root, metrics);
         return if (self.selection) |*sel| sel else unreachable;
+    }
+
+    pub fn set_meta_fixed(self: *Self, value: anytype) void {
+        self.meta = SmallRaw.init_fixed(value) catch .empty;
+    }
+
+    pub fn match_meta(self: *const Self, pattern: anytype) bool {
+        return cbor.match(self.meta.raw().bytes, pattern) catch false;
     }
 
     pub fn enable_selection_normal(self: *Self) *Selection {
@@ -396,6 +408,7 @@ pub const Editor = struct {
 
     cursels: CurSel.List = .empty,
     cursels_saved: CurSel.List = .empty,
+    cursels_meta_arena: std.heap.ArenaAllocator,
     cursels_tabstops: std.ArrayList([]CurSel) = .empty,
     selection_mode: SelectMode = .char,
     selection_drag_initial: ?Selection = null,
@@ -501,8 +514,13 @@ pub const Editor = struct {
     last_hover_pos: ?HoverPos = null,
 
     completions: CompletionState = .empty,
-    completions_request: ?CompletionState = .done,
+    completions_reply: ?command.Reply = null,
+    completions_request: CompletionRequest = .{},
     completions_refresh_pending: bool = false,
+    completions_refine_pending: bool = false,
+    completions_timer: ?tp.Cancellable = null,
+    completions_indicator_timer: ?tp.Cancellable = null,
+    completions_pending_sent: enum { none, tags } = .none,
     code_actions: struct {
         token: u32 = 0,
         root: usize = 0,
@@ -543,25 +561,245 @@ pub const Editor = struct {
 
     const HoverPos = struct { row: usize, col: usize };
 
-    const CompletionState = struct {
-        data: std.ArrayList(u8) = .empty,
-        row: usize = 0,
-        col: usize = 0,
-        is_complete: bool = true,
+    pub const CompletionSource = union(enum) {
+        lsp,
+        pushed,
+        provider: CompletionProviders.Id,
 
-        const empty: @This() = .{};
-        const done: ?@This() = null;
-
-        fn pending(row: usize, col: usize) @This() {
-            return .{
-                .row = row,
-                .col = col,
+        pub fn tag(self: CompletionSource) []const u8 {
+            return switch (self) {
+                .lsp => tui.server_icon,
+                .pushed => "",
+                .provider => |id| if (get_provider(id)) |p| p.tag else "",
             };
         }
 
-        fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
-            self.data.deinit(allocator);
+        pub fn priority(self: CompletionSource) i32 {
+            return switch (self) {
+                .lsp, .pushed => 0,
+                .provider => |id| if (get_provider(id)) |p| p.priority else 0,
+            };
+        }
+
+        fn get_provider(id: CompletionProviders.Id) ?*const CompletionProviders.Provider {
+            const mv = tui.mainview() orelse return null;
+            return mv.completion_providers.get(id);
+        }
+    };
+    pub const CompletionUpdate = enum { new, merge };
+    pub const CompletionIndicator = enum { delayed, visible };
+    const completion_indicator_delay_us = 500 * std.time.us_per_ms;
+
+    pub const CompletionItemSource = union(enum) {
+        lsp,
+        pushed: usize,
+        provider: struct { id: CompletionProviders.Id, index: usize },
+
+        pub fn of(item: cbor.Raw) CompletionItemSource {
+            var index: usize = 0;
+            if (cbor.match(item.bytes, cbor.extract(&index)) catch false) return .{ .pushed = index };
+            var id: CompletionProviders.Id = 0;
+            if (cbor.match(item.bytes, .{ cbor.extract(&id), cbor.extract(&index) }) catch false)
+                return .{ .provider = .{ .id = id, .index = index } };
+            return .lsp;
+        }
+
+        pub fn source(self: CompletionItemSource) CompletionSource {
+            return switch (self) {
+                .lsp => .lsp,
+                .pushed => .pushed,
+                .provider => |p| .{ .provider = p.id },
+            };
+        }
+    };
+
+    const CompletionBucket = struct {
+        source: CompletionSource,
+        data: std.ArrayList(u8) = .empty,
+        count: usize = 0,
+        is_incomplete: bool = false,
+        done: bool = false,
+        stale: bool = false,
+
+        pub fn refill(self: *@This()) void {
+            if (!self.stale) return;
+            self.stale = false;
+            self.data.clearRetainingCapacity();
+            self.count = 0;
+        }
+    };
+
+    const CompletionState = struct {
+        buckets: std.ArrayList(CompletionBucket) = .empty,
+        row: usize = 0,
+        col: usize = 0,
+
+        const empty: @This() = .{};
+
+        pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+            for (self.buckets.items) |*b| b.data.deinit(allocator);
+            self.buckets.deinit(allocator);
             self.* = .empty;
+        }
+
+        pub fn clone(self: *const @This(), allocator: std.mem.Allocator) error{OutOfMemory}!@This() {
+            var result: @This() = .{ .row = self.row, .col = self.col };
+            errdefer result.deinit(allocator);
+            try result.buckets.ensureTotalCapacity(allocator, self.buckets.items.len);
+            for (self.buckets.items) |b| {
+                var data = try b.data.clone(allocator);
+                errdefer data.deinit(allocator);
+                result.buckets.appendAssumeCapacity(.{ .source = b.source, .data = data, .count = b.count, .is_incomplete = b.is_incomplete, .done = b.done, .stale = b.stale });
+            }
+            return result;
+        }
+
+        pub fn add_bucket(self: *@This(), allocator: std.mem.Allocator, source: CompletionSource) error{OutOfMemory}!*CompletionBucket {
+            const new = try self.buckets.addOne(allocator);
+            new.* = .{ .source = source };
+            return new;
+        }
+
+        pub fn bucket(self: *@This(), source: CompletionSource) ?*CompletionBucket {
+            for (self.buckets.items) |*b| if (std.meta.eql(b.source, source)) return b;
+            return null;
+        }
+
+        pub fn is_done(self: *const @This()) bool {
+            for (self.buckets.items) |b| if (!b.done) return false;
+            return true;
+        }
+
+        pub fn has_incomplete(self: *const @This()) bool {
+            for (self.buckets.items) |b| if (b.is_incomplete) return true;
+            return false;
+        }
+
+        pub fn is_empty(self: *const @This()) bool {
+            for (self.buckets.items) |b| if (b.data.items.len > 0) return false;
+            return true;
+        }
+
+        pub fn tag_cols(self: *const @This()) usize {
+            var sources: usize = 0;
+            var width: usize = 0;
+            for (self.buckets.items) |b| if (b.data.items.len > 0) {
+                sources += 1;
+                width = @max(width, tui.egc_chunk_width(b.source.tag(), 0, 1));
+            };
+            return if (sources > 1) width else 0;
+        }
+
+        pub fn is_pushed(self: *const @This()) bool {
+            if (self.buckets.items.len == 0) return false;
+            for (self.buckets.items) |b| if (b.source != .pushed) return false;
+            return true;
+        }
+
+        pub fn dupe_items(self: *const @This(), allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
+            var items: std.ArrayList(u8) = .empty;
+            errdefer items.deinit(allocator);
+            for (self.buckets.items) |b| try items.appendSlice(allocator, b.data.items);
+            return items.toOwnedSlice(allocator);
+        }
+
+        pub fn iterator(self: *const @This()) Iterator {
+            return .{ .buckets = self.buckets.items };
+        }
+
+        pub const Iterator = struct {
+            buckets: []const CompletionBucket,
+            next_bucket: usize = 0,
+            iter: []const u8 = &.{},
+
+            pub fn next(self: *Iterator) cbor.Error!?[]const u8 {
+                while (self.iter.len == 0) {
+                    if (self.next_bucket >= self.buckets.len) return null;
+                    self.iter = self.buckets[self.next_bucket].data.items;
+                    self.next_bucket += 1;
+                }
+                var item: []const u8 = undefined;
+                if (!try cbor.matchValue(&self.iter, cbor.extract_cbor(&item))) return error.InvalidType;
+                return item;
+            }
+        };
+    };
+
+    var last_completion_token: u32 = 0;
+
+    const CompletionRequest = struct {
+        pending: ?struct { token: u32, state: CompletionState, shown: bool = false, indicator: CompletionIndicator = .delayed } = null,
+
+        pub fn next_token(last: *u32) u32 {
+            last.* +%= 1;
+            if (last.* == 0) last.* = 1;
+            return last.*;
+        }
+
+        pub fn is_pending(self: *const @This()) ?*const CompletionState {
+            return if (self.pending) |*p| &p.state else null;
+        }
+
+        pub fn start(self: *@This(), allocator: std.mem.Allocator, token: u32, row: usize, col: usize) error{OutOfMemory}!void {
+            self.deinit(allocator);
+            var state: CompletionState = .{ .row = row, .col = col };
+            errdefer state.deinit(allocator);
+            _ = try state.add_bucket(allocator, .lsp);
+            self.pending = .{ .token = token, .state = state };
+        }
+
+        pub fn start_refine(self: *@This(), allocator: std.mem.Allocator, token: u32, row: usize, col: usize, shown: *const CompletionState) error{OutOfMemory}!void {
+            self.deinit(allocator);
+            var state = try shown.clone(allocator);
+            errdefer state.deinit(allocator);
+            state.row = row;
+            state.col = col;
+            for (state.buckets.items) |*b| if (b.is_incomplete) {
+                b.is_incomplete = false;
+                b.done = false;
+                b.stale = true;
+            };
+            self.pending = .{ .token = token, .state = state, .shown = true };
+        }
+
+        pub fn get(self: *@This(), token: u32) ?*CompletionState {
+            const p = if (self.pending) |*p| p else return null;
+            return if (p.token == token) &p.state else null;
+        }
+
+        pub fn publish(self: *@This(), allocator: std.mem.Allocator, token: u32) error{OutOfMemory}!?struct { CompletionState, CompletionUpdate } {
+            const p = if (self.pending) |*p| p else return null;
+            if (p.token != token) return null;
+            const kind: CompletionUpdate = if (p.shown) .merge else .new;
+            if (p.state.is_done()) {
+                const state = p.state;
+                self.pending = null;
+                return .{ state, kind };
+            }
+            if (p.state.is_empty()) return null;
+            p.shown = true;
+            return .{ try p.state.clone(allocator), kind };
+        }
+
+        pub fn is_shown(self: *const @This()) bool {
+            const p = if (self.pending) |*p| p else return false;
+            return p.shown;
+        }
+
+        pub fn owns(self: *const @This(), token: u32) bool {
+            const p = if (self.pending) |*p| p else return false;
+            return p.token == token;
+        }
+
+        pub fn finish(self: *@This(), token: u32) ?CompletionState {
+            const state = (self.get(token) orelse return null).*;
+            self.pending = null;
+            return state;
+        }
+
+        pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+            if (self.pending) |*p| p.state.deinit(allocator);
+            self.pending = null;
         }
     };
 
@@ -806,6 +1044,7 @@ pub const Editor = struct {
         const indent_size = if (indent_mode == .tabs) tab_width else tui.config().indent_size;
         self.* = Self{
             .allocator = allocator,
+            .cursels_meta_arena = .init(allocator),
             .plane = n,
             .indent_size = indent_size,
             .tab_width = tab_width,
@@ -836,8 +1075,9 @@ pub const Editor = struct {
         self.reset_completion_resolve();
         self.clear_code_actions();
         if (self.code_actions.menu) |menu| menu.destroy(self.allocator);
+        self.completion_closed();
         self.completions.deinit(self.allocator);
-        if (self.completions_request) |*p| p.deinit(self.allocator);
+        self.end_completion_request();
         self.changes.deinit(self.allocator);
         self.word_changes.deinit(self.allocator);
         self.word_deletions.deinit(self.allocator);
@@ -848,6 +1088,7 @@ pub const Editor = struct {
         self.cancel_all_tabstops();
         self.cursels.deinit(self.allocator);
         self.cursels_saved.deinit(self.allocator);
+        self.cursels_meta_arena.deinit();
         self.matches.deinit(self.allocator);
         if (self.last_find_query) |query| self.allocator.free(query);
         if (self.find_history) |*history| {
@@ -2748,7 +2989,7 @@ pub const Editor = struct {
         return row == sel.begin.row and col < sel.begin.col;
     }
 
-    inline fn screen_cursor(self: *const Self, cursor: *const Cursor) ?Cursor {
+    pub inline fn screen_cursor(self: *const Self, cursor: *const Cursor) ?Cursor {
         return if (self.view.is_visible(cursor)) .{
             .row = cursor.row - self.view.row,
             .col = cursor.col - self.view.col,
@@ -2880,7 +3121,7 @@ pub const Editor = struct {
         try self.send_editor_cursel_msg("jump_source", self.get_primary());
     }
 
-    fn send_editor_jump_destination(self: *Self) !void {
+    pub fn send_editor_jump_destination(self: *Self) !void {
         try self.send_editor_cursel_msg("jump_destination", self.get_primary());
     }
 
@@ -3139,6 +3380,7 @@ pub const Editor = struct {
 
     fn clamp_abs_offset(self: *Self, abs: bool, offset: usize, now: std.Io.Timestamp) void {
         var dest: View = self.view;
+        if (self.scroll_anim.animating()) dest.row = self.scroll_anim.dest().cell;
         dest.clamp_offset(&self.get_primary().cursor, abs, offset);
         self.update_scroll_dest_abs(dest.row, now);
         if (dest.col != self.view.col) self.hscroll_anim.jump_to(.at(dest.col));
@@ -3202,12 +3444,18 @@ pub const Editor = struct {
         }
     }
 
-    fn collapse_cursors(self: *Self) void {
+    pub fn collapse_cursors(self: *Self) void {
         const frame = tracy.initZone(@src(), .{ .name = "collapse cursors" });
         defer frame.deinit();
         var old = self.cursels;
         defer old.deinit(self.allocator);
+        var arena_old = self.cursels_meta_arena;
+        defer arena_old.deinit();
         self.cursels = CurSel.List.initCapacity(self.allocator, old.items.len) catch @panic("OOM collapse_cursors");
+        self.cursels_meta_arena = .init(self.allocator);
+        for (self.cursels_saved.items) |*cursel_| if (cursel_.*) |*cursel| {
+            cursel.meta = SmallRaw.from_raw(self.cursels_meta_arena.allocator(), cursel.meta.raw()) catch @panic("OOM collapse_cursors");
+        };
         if (old.items.len == 0) return; // nothing to collapse
         var a_idx = old.items.len - 1;
         while (a_idx > 0) : (a_idx -= 1) if (old.items[a_idx]) |*a| {
@@ -3232,8 +3480,20 @@ pub const Editor = struct {
             };
         };
         for (old.items) |*item_| if (item_.*) |*item| {
-            (self.cursels.addOne(self.allocator) catch @panic("OOM collapse_cursors")).* = item.*;
+            const cursel_ = self.cursels.addOne(self.allocator) catch @panic("OOM collapse_cursors");
+            cursel_.* = item.*;
+            if (cursel_.*) |*cursel| cursel.meta = SmallRaw.from_raw(self.cursels_meta_arena.allocator(), item.meta.raw()) catch @panic("OOM collect_cursels_meta");
         };
+    }
+
+    pub fn clear_all_cursels_meta(self: *Self) void {
+        for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            cursel.meta = .empty;
+        };
+    }
+
+    pub fn set_cursel_meta(self: *Self, cursel: *CurSel, value: anytype) error{OutOfMemory}!void {
+        cursel.meta = try SmallRaw.init(self.cursels_meta_arena.allocator(), value);
     }
 
     pub fn cancel_all_selections(self: *Self) void {
@@ -3498,7 +3758,7 @@ pub const Editor = struct {
         try move(root, &cursel.cursor, view, metrics);
     }
 
-    fn with_cursors_and_view_const(self: *Self, root: Buffer.Root, move: cursor_view_operator_const, view: *const View) error{Stop}!void {
+    pub fn with_cursors_and_view_const(self: *Self, root: Buffer.Root, move: cursor_view_operator_const, view: *const View) error{Stop}!void {
         var someone_stopped = false;
         for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
             cursel.disable_selection(root, self.metrics);
@@ -3553,7 +3813,7 @@ pub const Editor = struct {
         cursel.check_selection(root, metrics);
     }
 
-    fn with_selections_const_arg(self: *Self, root: Buffer.Root, move: cursor_operator_const_arg, ctx: Context) error{Stop}!void {
+    pub fn with_selections_const_arg(self: *Self, root: Buffer.Root, move: cursor_operator_const_arg, ctx: Context) error{Stop}!void {
         var someone_stopped = false;
         for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
             with_selection_const_arg(root, move, cursel, ctx, self.metrics) catch {
@@ -3810,9 +4070,9 @@ pub const Editor = struct {
 
     const cursor_predicate = *const fn (root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) bool;
     pub const cursor_operator_const = *const fn (root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void;
-    const cursor_operator_const_arg = *const fn (root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void;
+    pub const cursor_operator_const_arg = *const fn (root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void;
     pub const cursel_operator_mut_once_arg = *const fn (root: Buffer.Root, cursel: *CurSel, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void;
-    const cursor_view_operator_const = *const fn (root: Buffer.Root, cursor: *Cursor, view: *const View, metrics: Buffer.Metrics) error{Stop}!void;
+    pub const cursor_view_operator_const = *const fn (root: Buffer.Root, cursor: *Cursor, view: *const View, metrics: Buffer.Metrics) error{Stop}!void;
     const cursel_operator_const = *const fn (root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) error{Stop}!void;
     const cursor_operator = *const fn (root: Buffer.Root, cursor: *Cursor, allocator: Allocator) error{Stop}!Buffer.Root;
     const cursel_operator = *const fn (root: Buffer.Root, cursel: *CurSel, allocator: Allocator) error{Stop}!Buffer.Root;
@@ -3901,19 +4161,6 @@ pub const Editor = struct {
         return !cursor.test_at(root, is_whitespace_or_eol, metrics);
     }
 
-    pub fn is_word_boundary_left_vim(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
-        if (is_whitespace_at_cursor(root, cursor, metrics)) return false;
-        var next = cursor.*;
-        next.move_left(root, metrics) catch return true;
-
-        const next_is_whitespace = is_whitespace_at_cursor(root, &next, metrics);
-        if (next_is_whitespace) return true;
-
-        const curr_is_non_word = is_non_word_char_at_cursor(root, cursor, metrics);
-        const next_is_non_word = is_non_word_char_at_cursor(root, &next, metrics);
-        return curr_is_non_word != next_is_non_word;
-    }
-
     fn is_non_word_boundary_left(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
         if (cursor.col == 0)
             return true;
@@ -3937,19 +4184,6 @@ pub const Editor = struct {
         if (is_non_word_char_at_cursor(root, &next, metrics))
             return true;
         return false;
-    }
-
-    pub fn is_word_boundary_right_vim(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
-        if (is_whitespace_at_cursor(root, cursor, metrics)) return false;
-        var next = cursor.*;
-        next.move_right(root, metrics) catch return true;
-
-        const next_is_whitespace = is_whitespace_at_cursor(root, &next, metrics);
-        if (next_is_whitespace) return true;
-
-        const curr_is_non_word = is_non_word_char_at_cursor(root, cursor, metrics);
-        const next_is_non_word = is_non_word_char_at_cursor(root, &next, metrics);
-        return curr_is_non_word != next_is_non_word;
     }
 
     fn is_non_word_boundary_right(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
@@ -3978,33 +4212,12 @@ pub const Editor = struct {
         return false;
     }
 
-    fn is_eol_right_vim(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
-        const line_width = root.line_width(cursor.row, metrics) catch return true;
-        if (line_width == 0) return true;
-        if (cursor.col >= line_width - 1)
-            return true;
-        return false;
-    }
-
-    fn is_eol_vim(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
-        const line_width = root.line_width(cursor.row, metrics) catch return true;
-        if (line_width == 0) return true;
-        if (cursor.col >= line_width)
-            return true;
-        return false;
-    }
-
     pub fn move_cursor_left(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
         try cursor.move_left(root, metrics);
     }
 
     pub fn move_cursor_left_until(root: Buffer.Root, cursor: *Cursor, pred: cursor_predicate, metrics: Buffer.Metrics) void {
         while (!pred(root, cursor, metrics))
-            move_cursor_left(root, cursor, metrics) catch return;
-    }
-
-    fn move_cursor_left_unless(root: Buffer.Root, cursor: *Cursor, pred: cursor_predicate, metrics: Buffer.Metrics) void {
-        if (!pred(root, cursor, metrics))
             move_cursor_left(root, cursor, metrics) catch return;
     }
 
@@ -4026,17 +4239,8 @@ pub const Editor = struct {
             move_cursor_right(root, cursor, metrics) catch return;
     }
 
-    fn move_cursor_right_unless(root: Buffer.Root, cursor: *Cursor, pred: cursor_predicate, metrics: Buffer.Metrics) void {
-        if (!pred(root, cursor, metrics))
-            move_cursor_right(root, cursor, metrics) catch return;
-    }
-
     pub fn move_cursor_end(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
         cursor.move_end(root, metrics);
-    }
-
-    fn move_cursor_end_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
-        move_cursor_right_until(root, cursor, is_eol_vim, metrics);
     }
 
     fn move_cursor_up(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
@@ -4045,27 +4249,17 @@ pub const Editor = struct {
         };
     }
 
-    fn move_cursor_up_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
-        try cursor.move_up(root, metrics);
-        if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
-    }
-
     pub fn move_cursor_down(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
         cursor.move_down(root, metrics) catch |e| switch (e) {
             error.Stop => cursor.move_end(root, metrics),
         };
     }
 
-    fn move_cursor_down_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
-        try cursor.move_down(root, metrics);
-        if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
-    }
-
-    fn move_cursor_buffer_begin(_: Buffer.Root, cursor: *Cursor, _: Buffer.Metrics) !void {
+    pub fn move_cursor_buffer_begin(_: Buffer.Root, cursor: *Cursor, _: Buffer.Metrics) !void {
         cursor.move_buffer_begin();
     }
 
-    fn move_cursor_buffer_end(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
+    pub fn move_cursor_buffer_end(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
         cursor.move_buffer_end(root, metrics);
     }
 
@@ -4081,18 +4275,8 @@ pub const Editor = struct {
         cursor.move_half_page_up(root, view, metrics);
     }
 
-    fn move_cursor_half_page_up_vim(root: Buffer.Root, cursor: *Cursor, view: *const View, metrics: Buffer.Metrics) !void {
-        cursor.move_half_page_up(root, view, metrics);
-        if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
-    }
-
     fn move_cursor_half_page_down(root: Buffer.Root, cursor: *Cursor, view: *const View, metrics: Buffer.Metrics) !void {
         cursor.move_half_page_down(root, view, metrics);
-    }
-
-    fn move_cursor_half_page_down_vim(root: Buffer.Root, cursor: *Cursor, view: *const View, metrics: Buffer.Metrics) !void {
-        cursor.move_half_page_down(root, view, metrics);
-        if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
     }
 
     pub fn primary_click(self: *Self, y: c_int, x: c_int, actions: tui.MouseActions) !void {
@@ -4463,19 +4647,6 @@ pub const Editor = struct {
         return root_;
     }
 
-    pub fn insert_line_vim(self: *Self, root: Buffer.Root, cursel: *CurSel, s: []const u8, allocator: Allocator) !Buffer.Root {
-        var root_ = if (cursel.selection) |_| try self.delete_selection(root, cursel, allocator) else root;
-        root_, const nudge = try insert_line_vim_at(root_, &cursel.cursor, s, allocator, self.metrics);
-        self.nudge_insert(nudge, cursel, s.len);
-        return root_;
-    }
-
-    pub fn insert_line_vim_at(root: Buffer.Root, cursor: *Cursor, s: []const u8, allocator: Allocator, metrics: Buffer.Metrics) !struct { Buffer.Root, Buffer.Nudge } {
-        const row, const col, const root_ = try root.insert_chars(cursor.row, cursor.col, s, allocator, metrics);
-        cursor.target = cursor.col;
-        return .{ root_, .insert(.{ .begin = cursor.*, .end = .{ .row = row, .col = col } }, root, root_, metrics) };
-    }
-
     pub fn cut_to(self: *Self, move: cursor_operator_const, root_: Buffer.Root) !Buffer.Root {
         var all_stop = true;
         var root = root_;
@@ -4497,23 +4668,6 @@ pub const Editor = struct {
 
         return if (all_stop) error.Stop else root;
     }
-
-    pub fn cut_internal_vim(self: *Self, ctx: Context) Result {
-        const primary = self.get_primary();
-        const b = self.buf_for_update() catch return;
-        var root = b.root;
-        const clipboard = tui.clipboard();
-        clipboard.start_group();
-        if (self.cursels.items.len == 1 and primary.selection == null)
-            try self.select_line_at_cursor(root, primary, .include_eol);
-        for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-            const cut_text, root = try self.cut_selection(root, cursel, clipboard.allocator);
-            clipboard.add_chunk(cut_text);
-        };
-        try self.update_buf(root, ctx.now);
-        self.clamp(ctx.now);
-    }
-    pub const cut_internal_vim_meta: Meta = .{ .description = "Cut selection or current line (internal)" };
 
     pub fn cut(self: *Self, ctx: Context) Result {
         const b = self.buf_for_update() catch return;
@@ -4713,31 +4867,6 @@ pub const Editor = struct {
         .description = "Copy file name and location",
     };
 
-    pub fn copy_internal_vim(self: *Self, _: Context) Result {
-        const root = self.buf_root() catch return;
-        const clipboard = tui.clipboard();
-        clipboard.start_group();
-        for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| if (cursel.selection) |sel|
-            clipboard.add_chunk(try copy_selection(root, sel, clipboard.allocator, self.metrics));
-    }
-    pub const copy_internal_vim_meta: Meta = .{ .description = "Copy selection to internal clipboard (vim)" };
-
-    pub fn copy_line_internal_vim(self: *Self, _: Context) Result {
-        const primary = self.get_primary();
-        const root = self.buf_root() catch return;
-        if (primary.selection) |_| {} else {
-            const sel = primary.enable_selection(root, self.metrics);
-            try move_cursor_begin(root, &sel.begin, self.metrics);
-            try move_cursor_end(root, &sel.end, self.metrics);
-            try move_cursor_right(root, &sel.end, self.metrics);
-        }
-        const clipboard = tui.clipboard();
-        clipboard.start_group();
-        for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| if (cursel.selection) |sel|
-            clipboard.add_chunk(try copy_selection(root, sel, clipboard.allocator, self.metrics));
-    }
-    pub const copy_line_internal_vim_meta: Meta = .{ .description = "Copy line to internal clipboard (vim)" };
-
     pub fn paste(self: *Self, ctx: Context) Result {
         var group_idx: usize = 0;
         var text_: []const u8 = &.{};
@@ -4789,43 +4918,6 @@ pub const Editor = struct {
         self.need_render();
     }
     pub const paste_meta: Meta = .{ .description = "Paste from internal clipboard", .arguments = &.{.integer} };
-
-    pub fn paste_internal_vim(self: *Self, ctx: Context) Result {
-        var text_: []const u8 = undefined;
-        const clipboard_entries: []const tui.Clipboard.Entry = if (ctx.args.buf.len > 0 and try ctx.args.match(.{tp.extract(&text_)}))
-            &[_]tui.Clipboard.Entry{.{ .text = text_ }}
-        else
-            tui.clipboard().get_group(0);
-
-        if (clipboard_entries.len == 0) {
-            self.logger.print("paste: nothing to paste", .{});
-            return;
-        }
-
-        const b = try self.buf_for_update();
-        var root = b.root;
-
-        var bytes: usize = 0;
-        var cursel_idx = self.cursels.items.len - 1;
-        var idx = clipboard_entries.len - 1;
-        while (true) {
-            const cursel_ = &self.cursels.items[cursel_idx];
-            if (cursel_.*) |*cursel| {
-                const text = clipboard_entries[idx].text;
-                root = try self.insert_line_vim(root, cursel, text, b.allocator);
-                idx = if (idx == 0) clipboard_entries.len - 1 else idx - 1;
-                bytes += text.len;
-            }
-            if (cursel_idx == 0) break;
-            cursel_idx -= 1;
-        }
-        self.logger.print("paste: {d} bytes", .{bytes});
-
-        try self.update_buf(root, ctx.now);
-        self.clamp(ctx.now);
-        self.need_render();
-    }
-    pub const paste_internal_vim_meta: Meta = .{ .description = "Paste from internal clipboard (vim)" };
 
     pub fn delete_forward(self: *Self, ctx: Context) Result {
         const b = try self.buf_for_update();
@@ -4934,14 +5026,6 @@ pub const Editor = struct {
     }
     pub const cut_buffer_begin_meta: Meta = .{ .description = "Cut to the beginning of the buffer (copies cut text into clipboard)" };
 
-    pub fn cut_word_left_vim(self: *Self, ctx: Context) Result {
-        const b = try self.buf_for_update();
-        const root = try self.cut_to(move_cursor_word_left_vim, b.root);
-        try self.update_buf(root, ctx.now);
-        self.clamp(ctx.now);
-    }
-    pub const cut_word_left_vim_meta: Meta = .{ .description = "Cut previous word to internal clipboard (vim)" };
-
     pub fn delete_word_right(self: *Self, ctx: Context) Result {
         const b = try self.buf_for_update();
         const root = try self.delete_to(move_cursor_word_right_space, b.root, b.allocator);
@@ -4949,14 +5033,6 @@ pub const Editor = struct {
         self.clamp(ctx.now);
     }
     pub const delete_word_right_meta: Meta = .{ .description = "Delete next word" };
-
-    pub fn cut_word_right_vim(self: *Self, ctx: Context) Result {
-        const b = try self.buf_for_update();
-        const root = try self.cut_to(move_cursor_word_right_vim, b.root);
-        try self.update_buf(root, ctx.now);
-        self.clamp(ctx.now);
-    }
-    pub const cut_word_right_vim_meta: Meta = .{ .description = "Cut next word to internal clipboard (vim)" };
 
     pub fn delete_to_begin(self: *Self, ctx: Context) Result {
         const b = try self.buf_for_update();
@@ -5024,14 +5100,6 @@ pub const Editor = struct {
     }
     pub const delete_line_meta: Meta = .{ .description = "Delete current line", .arguments = &.{.integer} };
 
-    pub fn cut_to_end_vim(self: *Self, ctx: Context) Result {
-        const b = try self.buf_for_update();
-        const root = try self.cut_to(move_cursor_end_vim, b.root);
-        try self.update_buf(root, ctx.now);
-        self.clamp(ctx.now);
-    }
-    pub const cut_to_end_vim_meta: Meta = .{ .description = "Cut to end of line (vim)" };
-
     pub fn join_next_line(self: *Self, ctx: Context) Result {
         const b = try self.buf_for_update();
         try self.with_cursors_const_repeat(b.root, move_cursor_end, ctx);
@@ -5082,28 +5150,6 @@ pub const Editor = struct {
     }
     pub const move_right_meta: Meta = .{ .description = "Move cursor right", .arguments = &.{.integer} };
 
-    fn move_cursor_left_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-        move_cursor_left_unless(root, cursor, is_eol_left, metrics);
-    }
-
-    fn move_cursor_right_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-        move_cursor_right_unless(root, cursor, is_eol_right_vim, metrics);
-    }
-
-    pub fn move_left_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        self.with_cursors_const_repeat(root, move_cursor_left_vim, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const move_left_vim_meta: Meta = .{ .description = "Move cursor left (vim)", .arguments = &.{.integer} };
-
-    pub fn move_right_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        self.with_cursors_const_repeat(root, move_cursor_right_vim, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const move_right_vim_meta: Meta = .{ .description = "Move cursor right (vim)", .arguments = &.{.integer} };
-
     fn move_cursor_word_begin(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
         if (is_non_word_char_at_cursor(root, cursor, metrics)) {
             move_cursor_left_until(root, cursor, is_word_boundary_right, metrics);
@@ -5133,11 +5179,6 @@ pub const Editor = struct {
         move_cursor_left_until(root, cursor, is_word_boundary_left, metrics);
     }
 
-    pub fn move_cursor_word_left_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-        try move_cursor_left(root, cursor, metrics);
-        move_cursor_left_until(root, cursor, is_word_boundary_left_vim, metrics);
-    }
-
     fn move_cursor_word_left_space(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
         if (is_eol_left(root, cursor, metrics)) {
             try move_cursor_left(root, cursor, metrics);
@@ -5164,16 +5205,6 @@ pub const Editor = struct {
         const new_line_width = root.line_width(cursor.row, metrics) catch 0;
         if (cursor.col >= new_line_width) return;
         try move_cursor_right(root, cursor, metrics);
-    }
-
-    pub fn move_cursor_word_right_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-        try move_cursor_right(root, cursor, metrics);
-        move_cursor_right_until(root, cursor, is_word_boundary_left_vim, metrics);
-    }
-
-    pub fn move_cursor_word_right_end_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-        try move_cursor_right(root, cursor, metrics);
-        move_cursor_right_until(root, cursor, is_word_boundary_right_vim, metrics);
     }
 
     pub fn move_cursor_word_right_space(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
@@ -5207,33 +5238,12 @@ pub const Editor = struct {
     }
     pub const move_word_left_meta: Meta = .{ .description = "Move cursor left by word", .arguments = &.{.integer} };
 
-    pub fn move_word_left_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        self.with_cursors_const_repeat(root, move_cursor_word_left_vim, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const move_word_left_vim_meta: Meta = .{ .description = "Move cursor left by word (vim)", .arguments = &.{.integer} };
-
     pub fn move_word_right(self: *Self, ctx: Context) Result {
         const root = try self.buf_root();
         self.with_cursors_const_repeat(root, move_cursor_word_right, ctx) catch {};
         self.clamp(ctx.now);
     }
     pub const move_word_right_meta: Meta = .{ .description = "Move cursor right by word", .arguments = &.{.integer} };
-
-    pub fn move_word_right_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        self.with_cursors_const_repeat(root, move_cursor_word_right_vim, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const move_word_right_vim_meta: Meta = .{ .description = "Move cursor right by word (vim)", .arguments = &.{.integer} };
-
-    pub fn move_word_right_end_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        self.with_cursors_const_repeat(root, move_cursor_word_right_end_vim, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const move_word_right_end_vim_meta: Meta = .{ .description = "Move cursor right by end of word (vim)", .arguments = &.{.integer} };
 
     fn move_cursor_to_line(root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void {
         var line: usize = 0;
@@ -5242,13 +5252,7 @@ pub const Editor = struct {
         try cursor.move_to(root, line -| 1, cursor.col, metrics);
     }
 
-    fn move_cursor_to_line_vim(root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void {
-        var line: usize = 0;
-        _ = ctx.args.match(.{tp.extract(&line)}) catch false;
-        try cursor.move_to(root, line -| 1, cursor.col, metrics);
-    }
-
-    fn move_cursor_to_char_left(root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void {
+    pub fn move_cursor_to_char_left(root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void {
         var egc: []const u8 = undefined;
         if (!(ctx.args.match(.{tp.extract(&egc)}) catch return error.Stop))
             return error.Stop;
@@ -5278,7 +5282,7 @@ pub const Editor = struct {
         }
     }
 
-    fn move_cursor_till_char_left(root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void {
+    pub fn move_cursor_till_char_left(root: Buffer.Root, cursor: *Cursor, ctx: Context, metrics: Buffer.Metrics) error{Stop}!void {
         var egc: []const u8 = undefined;
         if (!(ctx.args.match(.{tp.extract(&egc)}) catch return error.Stop))
             return error.Stop;
@@ -5552,13 +5556,6 @@ pub const Editor = struct {
     }
     pub const move_up_meta: Meta = .{ .description = "Move cursor up", .arguments = &.{.integer} };
 
-    pub fn move_up_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        self.with_cursors_const_repeat(root, move_cursor_up_vim, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const move_up_vim_meta: Meta = .{ .description = "Move cursor up (vim)", .arguments = &.{.integer} };
-
     pub fn add_cursor_up(self: *Self, ctx: Context) Result {
         const root = try self.buf_root();
         var repeat: usize = 1;
@@ -5579,13 +5576,6 @@ pub const Editor = struct {
         self.clamp(ctx.now);
     }
     pub const move_down_meta: Meta = .{ .description = "Move cursor down", .arguments = &.{.integer} };
-
-    pub fn move_down_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        self.with_cursors_const_repeat(root, move_cursor_down_vim, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const move_down_vim_meta: Meta = .{ .description = "Move cursor down (vim)", .arguments = &.{.integer} };
 
     pub fn add_cursor_down(self: *Self, ctx: Context) Result {
         var repeat: usize = 1;
@@ -6259,18 +6249,6 @@ pub const Editor = struct {
     }
     pub const move_scroll_half_page_up_meta: Meta = .{ .description = "Move and scroll half a page up" };
 
-    pub fn move_scroll_half_page_up_vim(self: *Self, ctx: Context) Result {
-        if (self.screen_cursor(&self.get_primary().cursor)) |cursor| {
-            const root = try self.buf_root();
-            self.with_cursors_and_view_const(root, move_cursor_half_page_up_vim, &self.view) catch {};
-            const new_cursor_row = self.get_primary().cursor.row;
-            self.update_scroll_dest_abs(if (cursor.row > new_cursor_row) 0 else new_cursor_row - cursor.row, ctx.now);
-        } else {
-            return self.move_half_page_up(ctx);
-        }
-    }
-    pub const move_scroll_half_page_up_vim_meta: Meta = .{ .description = "Move and scroll half a page up (vim)" };
-
     pub fn move_scroll_half_page_down(self: *Self, ctx: Context) Result {
         if (self.screen_cursor(&self.get_primary().cursor)) |cursor| {
             const root = try self.buf_root();
@@ -6282,18 +6260,6 @@ pub const Editor = struct {
         }
     }
     pub const move_scroll_half_page_down_meta: Meta = .{ .description = "Move and scroll half a page down" };
-
-    pub fn move_scroll_half_page_down_vim(self: *Self, ctx: Context) Result {
-        if (self.screen_cursor(&self.get_primary().cursor)) |cursor| {
-            const root = try self.buf_root();
-            self.with_cursors_and_view_const(root, move_cursor_half_page_down_vim, &self.view) catch {};
-            const new_cursor_row = self.get_primary().cursor.row;
-            self.update_scroll_dest_abs(if (cursor.row > new_cursor_row) 0 else new_cursor_row - cursor.row, ctx.now);
-        } else {
-            return self.move_half_page_down(ctx);
-        }
-    }
-    pub const move_scroll_half_page_down_vim_meta: Meta = .{ .description = "Move and scroll half a page down (vim)" };
 
     pub fn smart_move_begin(self: *Self, ctx: Context) Result {
         const root = try self.buf_root();
@@ -6369,7 +6335,7 @@ pub const Editor = struct {
     }
     pub const move_buffer_end_meta: Meta = .{ .description = "Move cursor to end of file" };
 
-    fn move_cursor_to_next_empty_line(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
+    pub fn move_cursor_to_next_empty_line(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
         var seen_popd = false;
         while (true) {
             const line_width = root.line_width(cursor.row, metrics) catch return;
@@ -6386,7 +6352,7 @@ pub const Editor = struct {
         }
     }
 
-    fn move_cursor_to_prev_empty_line(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
+    pub fn move_cursor_to_prev_empty_line(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) !void {
         var seen_popd = false;
         while (true) {
             const line_width = root.line_width(cursor.row, metrics) catch return;
@@ -6455,17 +6421,6 @@ pub const Editor = struct {
     }
     pub const enable_selection_meta: Meta = .{ .description = "Enable selection" };
 
-    pub fn select_line_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        self.selection_mode = .line;
-        for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
-            try self.select_line_at_cursor(root, cursel, .hold_cursor);
-        self.collapse_cursors();
-
-        self.clamp(ctx.now);
-    }
-    pub const select_line_vim_meta: Meta = .{ .description = "Select the line around the cursor (vim)" };
-
     pub fn select_up(self: *Self, ctx: Context) Result {
         const root = try self.buf_root();
         try self.with_selections_const_repeat(root, move_cursor_up, ctx);
@@ -6517,33 +6472,12 @@ pub const Editor = struct {
     }
     pub const select_word_left_meta: Meta = .{ .description = "Select left by word", .arguments = &.{.integer} };
 
-    pub fn select_word_left_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        try self.with_selections_const_repeat(root, move_cursor_word_left_vim, ctx);
-        self.clamp(ctx.now);
-    }
-    pub const select_word_left_vim_meta: Meta = .{ .description = "Select left by word (vim)", .arguments = &.{.integer} };
-
     pub fn select_word_right(self: *Self, ctx: Context) Result {
         const root = try self.buf_root();
         try self.with_selections_const_repeat(root, move_cursor_word_right, ctx);
         self.clamp(ctx.now);
     }
     pub const select_word_right_meta: Meta = .{ .description = "Select right by word", .arguments = &.{.integer} };
-
-    pub fn select_word_right_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        try self.with_selections_const_repeat(root, move_cursor_word_right_vim, ctx);
-        self.clamp(ctx.now);
-    }
-    pub const select_word_right_vim_meta: Meta = .{ .description = "Select right by word (vim)", .arguments = &.{.integer} };
-
-    pub fn select_word_right_end_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        try self.with_selections_const_repeat(root, move_cursor_word_right_end_vim, ctx);
-        self.clamp(ctx.now);
-    }
-    pub const select_word_right_end_vim_meta: Meta = .{ .description = "Select right by end of word (vim)", .arguments = &.{.integer} };
 
     pub fn select_word_begin(self: *Self, ctx: Context) Result {
         const root = try self.buf_root();
@@ -6565,26 +6499,6 @@ pub const Editor = struct {
         self.clamp(ctx.now);
     }
     pub const select_to_char_left_meta: Meta = .{ .arguments = &.{.integer} };
-
-    pub fn select_to_char_left_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-            if (cursel.selection) |*sel| try sel.begin.move_right(root, self.metrics);
-        };
-        self.with_selections_const_arg(root, move_cursor_to_char_left, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const select_to_char_left_vim_meta: Meta = .{ .arguments = &.{.integer} };
-
-    pub fn select_till_char_left_vim(self: *Self, ctx: Context) Result {
-        const root = try self.buf_root();
-        for (self.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-            if (cursel.selection) |*sel| try sel.begin.move_right(root, self.metrics);
-        };
-        self.with_selections_const_arg(root, move_cursor_till_char_left, ctx) catch {};
-        self.clamp(ctx.now);
-    }
-    pub const select_till_char_left_vim_meta: Meta = .{ .arguments = &.{.integer} };
 
     pub fn select_to_char_right(self: *Self, ctx: Context) Result {
         const root = try self.buf_root();
@@ -7018,7 +6932,7 @@ pub const Editor = struct {
         return false;
     }
 
-    pub fn guest_completion_range(self: *Self) Selection {
+    pub fn guest_completion_range(self: *Self, mode: @import("config").CompletionInsertMode) Selection {
         var cursel = self.get_primary().*;
         var sel = Selection.from_cursor(&cursel.cursor);
         if (cursel.cursor.col == 0) return sel;
@@ -7027,7 +6941,7 @@ pub const Editor = struct {
         while (!is_completion_boundary_left(root, &sel.begin, self.metrics, self.get_event_triggers(.insert).items))
             move_cursor_left(root, &sel.begin, self.metrics) catch return sel;
 
-        if (tui.config().completion_insert_mode == .replace)
+        if (mode == .replace)
             while (!is_completion_boundary_at_cursor(root, &sel.end, self.metrics, self.get_event_triggers(.insert).items))
                 move_cursor_right(root, &sel.end, self.metrics) catch return sel;
         return sel;
@@ -7105,6 +7019,7 @@ pub const Editor = struct {
     }
 
     pub fn resolve_completion(self: *Self, item: cbor.Raw, text_edits: cbor.Raw) void {
+        if (CompletionItemSource.of(item) != .lsp) return;
         const token: u32 = @max(1, @as(u32, @truncate(std.hash.Wyhash.hash(0, item.bytes))));
         if (self.completion_resolve.token == token) return;
         self.reset_completion_resolve();
@@ -8010,10 +7925,10 @@ pub const Editor = struct {
             self.clamp(ctx.now);
         } else if (ctx.args.match(.{ tp.extract(&query), tp.extract(&match_type) }) catch false) {
             try self.find_in_buffer(query, match_type, find_mode, ctx);
-            self.clamp(ctx.now);
+            if (match_type != .auto_find) self.clamp(ctx.now);
         } else if (ctx.args.match(.{ tp.extract(&query), tp.extract(&match_type), tp.extract(&find_mode) }) catch false) {
             try self.find_in_buffer(query, match_type, find_mode, ctx);
-            self.clamp(ctx.now);
+            if (match_type != .auto_find) self.clamp(ctx.now);
         } else return error.InvalidFindQueryArgument;
     }
     pub const find_query_meta: Meta = .{ .arguments = &.{.string} };
@@ -8440,27 +8355,6 @@ pub const Editor = struct {
     }
     pub const select_to_line_meta: Meta = .{ .arguments = &.{.integer} };
 
-    pub fn goto_line_vim(self: *Self, ctx: Context) Result {
-        try self.send_editor_jump_source();
-        var line: usize = 0;
-        _ = ctx.args.match(.{tp.extract(&line)}) catch false;
-        const root = self.buf_root() catch return;
-        const primary = self.get_primary();
-        try primary.cursor.move_to(root, @intCast(if (line < 1) 0 else line - 1), primary.cursor.col, self.metrics);
-        self.clamp(ctx.now);
-        try self.send_editor_jump_destination();
-    }
-    pub const goto_line_vim_meta: Meta = .{ .description = "Go to line (vim)", .arguments = &.{.integer} };
-
-    pub fn select_to_line_vim(self: *Self, ctx: Context) Result {
-        try self.send_editor_jump_source();
-        const root = self.buf_root() catch return;
-        self.with_selections_const_arg(root, move_cursor_to_line_vim, ctx) catch {};
-        self.clamp(ctx.now);
-        try self.send_editor_jump_destination();
-    }
-    pub const select_to_line_vim_meta: Meta = .{ .arguments = &.{.integer} };
-
     pub fn goto_column(self: *Self, ctx: Context) Result {
         const root = self.buf_root() catch return;
         const primary = self.get_primary();
@@ -8643,15 +8537,19 @@ pub const Editor = struct {
     const PmFunc = fn (source_location: project_manager.SourceLocation) project_manager.Error!void;
 
     fn pm_with_primary_cursor_pos(self: *Self, func: PmFunc) Result {
-        const file_path = self.file_path orelse return;
+        return func(try self.primary_cursor_source_location() orelse return);
+    }
+
+    fn primary_cursor_source_location(self: *Self) !?project_manager.SourceLocation {
+        const file_path = self.file_path orelse return null;
         const primary = self.get_primary();
-        const root = self.buf_root() catch return;
+        const root = self.buf_root() catch return null;
         const col = try root.get_line_width_to_pos(primary.cursor.row, primary.cursor.col, self.metrics);
-        return func(.{ .src = .{
+        return .{ .src = .{
             .path = file_path,
             .line = primary.cursor.row,
             .column = col,
-        } });
+        } };
     }
 
     fn pm_with_primary_cursor_pos_alt(self: *Self, func: PmFunc) Result {
@@ -8704,18 +8602,191 @@ pub const Editor = struct {
     pub fn completion(self: *Self, ctx: Context) Result {
         const mv = tui.mainview() orelse return;
         const cursor = self.get_primary().cursor;
-        if (self.completions_request) |request| {
+        if (self.completions_request.is_pending()) |request| {
             if (request.row != cursor.row or request.col != cursor.col)
                 self.completions_refresh_pending = true;
             return;
-        } else {
-            self.completions_request = .pending(cursor.row, cursor.col);
         }
+        const source_location = try self.primary_cursor_source_location() orelse return;
+        const token = CompletionRequest.next_token(&last_completion_token);
+        try self.completions_request.start(self.allocator, token, cursor.row, cursor.col);
+        self.start_completions_indicator_timer(token);
         if (tui.config().completion_info_mode == .panel) if (!mv.is_any_panel_view_showing())
             self.clamp_offset(mv.get_panel_height(), ctx.now);
-        return self.pm_with_primary_cursor_pos(project_manager.completion);
+        var trigger_char: []const u8 = "";
+        const triggered = (ctx.args.match(.{tp.extract(&trigger_char)}) catch false) and trigger_char.len == 1;
+        self.send_provider_requests(mv, token, &source_location, if (triggered) .trigger_character else .invoked, if (triggered) trigger_char[0] else null) catch |e| {
+            self.end_completion_request();
+            return e;
+        };
+        self.start_completions_timer(token);
+        project_manager.completion(source_location, token) catch |e| {
+            self.end_completion_request();
+            return e;
+        };
     }
     pub const completion_meta: Meta = .{ .description = "Language: Show completions at cursor" };
+
+    pub fn refine_completions(self: *Self) !bool {
+        if (!self.completions.has_incomplete()) return false;
+        if (self.completions_request.is_pending() != null) {
+            self.completions_refine_pending = true;
+            return true;
+        }
+        const mv = tui.mainview() orelse return false;
+        const cursor = self.get_primary().cursor;
+        const source_location = try self.primary_cursor_source_location() orelse return false;
+        const token = CompletionRequest.next_token(&last_completion_token);
+        try self.completions_request.start_refine(self.allocator, token, cursor.row, cursor.col, &self.completions);
+        self.start_completions_indicator_timer(token);
+        self.notify_completion_pending();
+        const state = self.completions_request.get(token) orelse return false;
+        var ask_lsp = false;
+        if (try self.provider_request(token, &source_location, .incomplete, null)) |request| {
+            defer self.allocator.free(request.prefix);
+            for (state.buckets.items) |*b| if (b.stale) switch (b.source) {
+                .lsp => ask_lsp = true,
+                .provider => |id| if (!mv.completion_providers.send_request_to(id, &request)) {
+                    b.stale = false;
+                    b.done = true;
+                },
+                .pushed => {},
+            };
+        }
+        self.start_completions_timer(token);
+        if (ask_lsp) project_manager.completion(source_location, token) catch |e| {
+            self.end_completion_request();
+            return e;
+        };
+        return true;
+    }
+
+    fn provider_request(self: *Self, token: u32, source_location: *const project_manager.SourceLocation, trigger_kind: CompletionProviders.TriggerKind, trigger_char: ?u8) error{OutOfMemory}!?CompletionProviders.Request {
+        const buffer = self.buffer orelse return null;
+        const prefix = self.get_selection(self.guest_completion_range(.insert), self.allocator) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Stop => return null,
+        };
+        return .{
+            .token = token,
+            .buffer_id = buffer.id,
+            .file_path = source_location.src.path,
+            .file_type = if (self.file_type) |ft| ft.name else file_type_config.default.name,
+            .line = source_location.src.line,
+            .character = source_location.src.column,
+            .trigger_kind = trigger_kind,
+            .trigger_char = trigger_char,
+            .prefix = prefix,
+        };
+    }
+
+    fn send_provider_requests(self: *Self, mv: anytype, token: u32, source_location: *const project_manager.SourceLocation, trigger_kind: CompletionProviders.TriggerKind, trigger_char: ?u8) error{OutOfMemory}!void {
+        const providers = &mv.completion_providers;
+        if (providers.providers.items.len == 0) return;
+        const state = self.completions_request.get(token) orelse return;
+        const request = try self.provider_request(token, source_location, trigger_kind, trigger_char) orelse return;
+        defer self.allocator.free(request.prefix);
+        providers.send_request(&request);
+        for (providers.providers.items) |*provider| if (CompletionProviders.wants(provider, &request)) {
+            _ = try state.add_bucket(self.allocator, .{ .provider = provider.id });
+        };
+    }
+
+    fn start_completions_timer(self: *Self, token: u32) void {
+        const state = self.completions_request.get(token) orelse return;
+        for (state.buckets.items) |b| switch (b.source) {
+            .provider => if (!b.done) break,
+            else => {},
+        } else return;
+        self.completions_timer = tp.self_pid().delay_send_cancellable(
+            self.allocator,
+            "editor.completions_timer",
+            CompletionProviders.timeout_us,
+            .{ "cmd", "completion_timeout", .{token} },
+        ) catch null;
+    }
+
+    fn end_completion_request(self: *Self) void {
+        self.completions_refine_pending = false;
+        self.stop_completions_timer();
+        self.stop_completions_indicator_timer();
+        defer self.notify_completion_pending();
+        const pending = self.completions_request.pending orelse return;
+        if (tui.mainview()) |mv| for (pending.state.buckets.items) |b| switch (b.source) {
+            .provider => |id| if (!b.done) mv.completion_providers.send_cancel(pending.token, id),
+            else => {},
+        };
+        self.completions_request.deinit(self.allocator);
+    }
+
+    fn start_completions_indicator_timer(self: *Self, token: u32) void {
+        self.stop_completions_indicator_timer();
+        self.completions_indicator_timer = tp.self_pid().delay_send_cancellable(
+            self.allocator,
+            "editor.completions_indicator_timer",
+            completion_indicator_delay_us,
+            .{ "cmd", "completion_indicator", .{token} },
+        ) catch null;
+    }
+
+    fn stop_completions_indicator_timer(self: *Self) void {
+        var timer = self.completions_indicator_timer orelse return;
+        self.completions_indicator_timer = null;
+        timer.cancel() catch {};
+        timer.deinit();
+    }
+
+    pub fn completion_indicator(self: *Self, token: u32) void {
+        self.stop_completions_indicator_timer();
+        const pending = if (self.completions_request.pending) |*p| p else return;
+        if (pending.token != token) return;
+        pending.indicator = .visible;
+        self.notify_completion_pending();
+    }
+
+    pub fn completion_pending_tags(self: *const Self, allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
+        var text: std.ArrayList(u8) = .empty;
+        errdefer text.deinit(allocator);
+        if (self.completions_request.pending) |pending| if (pending.indicator == .visible) {
+            for (pending.state.buckets.items) |b| if (!b.done) {
+                if (text.items.len > 0) try text.appendSlice(allocator, "\u{00A0}");
+                try text.appendSlice(allocator, b.source.tag());
+            };
+        };
+        return text.toOwnedSlice(allocator);
+    }
+
+    fn notify_completion_pending(self: *Self) void {
+        const tags = self.completion_pending_tags(self.allocator) catch return;
+        defer self.allocator.free(tags);
+        if (tags.len == 0 and self.completions_pending_sent == .none) return;
+        self.completions_pending_sent = if (tags.len == 0) .none else .tags;
+        tp.self_pid().send(.{ "completion_pending", tags }) catch {};
+        if (command.get_id("update_completion_pending")) |cmd_id|
+            tp.self_pid().send(.{ "cmd", cmd_id, .{} }) catch {};
+    }
+
+    fn stop_completions_timer(self: *Self) void {
+        var timer = self.completions_timer orelse return;
+        self.completions_timer = null;
+        timer.cancel() catch {};
+        timer.deinit();
+    }
+
+    pub fn completion_timeout(self: *Self, token: u32) void {
+        self.stop_completions_timer();
+        const request = self.completions_request.get(token) orelse return;
+        const mv = tui.mainview() orelse return;
+        for (request.buckets.items) |*b| switch (b.source) {
+            .provider => |id| if (!b.done) {
+                b.done = true;
+                if (mv.completion_providers.get(id)) |provider|
+                    self.logger.print("completion provider '{s}' timed out", .{provider.name});
+                mv.completion_providers.send_cancel(token, id);
+            },
+            else => {},
+        };
+    }
 
     pub fn show_symbols(self: *Self, _: Context) Result {
         const file_path = self.file_path orelse return;
@@ -9355,38 +9426,186 @@ pub const Editor = struct {
     }
     pub const run_trigger_meta: Meta = .{ .arguments = &.{ .integer, .string } };
 
-    pub fn add_completion(self: *Self, row: usize, col: usize, is_incomplete: bool, msg: tp.message) Result {
-        const request = if (self.completions_request) |*p| p else return;
+    pub fn add_completion(self: *Self, token: u32, row: usize, col: usize, is_incomplete: bool, msg: tp.message) Result {
+        const request = self.completions_request.get(token) orelse return;
+        const bucket = request.bucket(.lsp) orelse return;
         request.row = row;
         request.col = col;
-        try request.data.appendSlice(self.allocator, msg.buf);
-        request.is_complete = is_incomplete;
+        bucket.refill();
+        try bucket.data.appendSlice(self.allocator, msg.buf);
+        bucket.is_incomplete = is_incomplete;
     }
 
-    pub fn add_completion_done(self: *Self, ctx: Context) anyerror!bool {
+    pub fn owns_completion(self: *const Self, token: u32) bool {
+        return self.completions_request.owns(token);
+    }
+
+    pub fn drop_completion(self: *Self, token: u32) void {
+        if (self.completions_request.owns(token)) self.end_completion_request();
+    }
+
+    pub fn add_completion_done(self: *Self, token: u32) void {
+        const request = self.completions_request.get(token) orelse return;
+        const bucket = request.bucket(.lsp) orelse return;
+        bucket.refill();
+        bucket.done = true;
+    }
+
+    pub fn provide_completions(self: *Self, token: u32, id: CompletionProviders.Id, items: cbor.Raw, progress: CompletionProviders.Progress) Result {
+        const request = self.completions_request.get(token) orelse return;
+        const bucket = request.bucket(.{ .provider = id }) orelse return error.CompletionProviderNotRequested;
+        if (bucket.done) return error.CompletionProviderAlreadyFinal;
+        bucket.refill();
+        bucket.count += try write_completion_items(self.allocator, &bucket.data, token, bucket.source, items, bucket.count, self.file_path orelse "", request.row, request.col);
+        bucket.done = progress != .more;
+        bucket.is_incomplete = progress == .incomplete;
+    }
+
+    pub fn completion_provider_exited(self: *Self, id: CompletionProviders.Id) ?u32 {
+        const pending = if (self.completions_request.pending) |*p| p else return null;
+        const bucket = pending.state.bucket(.{ .provider = id }) orelse return null;
+        bucket.done = true;
+        return pending.token;
+    }
+
+    pub fn publish_completions(self: *Self, token: u32, ctx: Context) anyerror!bool {
+        defer self.notify_completion_pending();
+        const completions, const kind = try self.completions_request.publish(self.allocator, token) orelse return false;
+        if (!self.completions_request.owns(token)) {
+            self.stop_completions_timer();
+            self.stop_completions_indicator_timer();
+        }
+        return self.set_completions(completions, kind, ctx);
+    }
+
+    fn set_completions(self: *Self, completions: CompletionState, kind: CompletionUpdate, ctx: Context) anyerror!bool {
+        self.cancel_completions_reply();
         self.completions.deinit(self.allocator);
-        self.completions = if (self.completions_request) |*request| request.* else .empty;
-        self.completions_request = .done;
+        self.completions = completions;
 
         if (command.log_execute) {
-            var iter: []const u8 = self.completions.data.items;
+            var iter = self.completions.iterator();
             var count: usize = 0;
-            while (iter.len > 0) : (count += 1) try cbor.skipValue(&iter);
+            while (try iter.next()) |_| count += 1;
             self.logger.print("completions: {d}", .{count});
         }
 
-        var open_completions = self.completions.data.items.len > 0;
+        var open_completions = !self.completions.is_empty();
         const update_completion = "update_completion";
         if (command.get_id(update_completion)) |cmd_id| {
-            try tp.self_pid().send(.{ "cmd", cmd_id });
+            try tp.self_pid().send(.{ "cmd", cmd_id, .{kind} });
             open_completions = false;
         }
 
-        if (self.completions_refresh_pending) {
-            self.completions_refresh_pending = false;
-            try self.completion(.empty_from(ctx));
+        if (self.completions_request.is_pending() == null) {
+            if (self.completions_refresh_pending) {
+                self.completions_refresh_pending = false;
+                self.completions_refine_pending = false;
+                try self.completion(.empty_from(ctx));
+            } else if (self.completions_refine_pending) {
+                self.completions_refine_pending = false;
+                _ = try self.refine_completions();
+            }
         }
         return open_completions;
+    }
+
+    pub fn completion_accepted(self: *Self, token: u32, item: cbor.Raw, label: []const u8) void {
+        switch (CompletionItemSource.of(item)) {
+            .provider => |provider| if (tui.mainview()) |mv|
+                mv.completion_providers.send_accepted(token, provider.id, provider.index, label),
+            .pushed => |index| if (self.completions_reply) |reply| {
+                self.completions_reply = null;
+                _ = reply.send(.{ "completion", "accepted", index, label });
+                _ = reply.send("ok");
+            },
+            .lsp => {},
+        }
+        self.cancel_completions_reply();
+    }
+
+    pub fn completion_closed(self: *Self) void {
+        self.cancel_completions_reply();
+        if (self.completions_request.is_shown()) self.end_completion_request();
+    }
+
+    fn cancel_completions_reply(self: *Self) void {
+        const reply = self.completions_reply orelse return;
+        self.completions_reply = null;
+        _ = reply.send(.{ "completion", "cancelled" });
+        _ = reply.send("ok");
+    }
+
+    pub fn show_completions(self: *Self, ctx: Context) Result {
+        var items: cbor.Raw = .empty;
+        var style: []const u8 = "";
+        if (!(try ctx.args.match(.{tp.extract(&items)}) or
+            try ctx.args.match(.{ tp.extract(&items), tp.extract(&style) })))
+            return error.InvalidShowCompletionsArgument;
+        return self.show_pushed_completions(items, try completion_style(style), ctx);
+    }
+    pub const show_completions_meta: Meta = .{ .arguments = &.{ .array, .string } };
+
+    pub fn show_completions_from_buffer(self: *Self, ctx: Context) Result {
+        var file_path: []const u8 = undefined;
+        var style: []const u8 = "";
+        if (!(try ctx.args.match(.{tp.extract(&file_path)}) or
+            try ctx.args.match(.{ tp.extract(&file_path), tp.extract(&style) })))
+            return error.InvalidShowCompletionsFromBufferArgument;
+        var file_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const buffer = self.buffer_manager.get_buffer_for_file(file_path) orelse
+            self.buffer_manager.get_buffer_for_file(project_manager.normalize_file_path(file_path, &file_path_buf)) orelse
+            return error.BufferNotFound;
+        const items = try cbor.fromJsonAlloc(self.allocator, buffer.store_to_string_cached(buffer.root, .lf));
+        defer self.allocator.free(items);
+        return self.show_pushed_completions(.{ .bytes = items }, try completion_style(style), ctx);
+    }
+    pub const show_completions_from_buffer_meta: Meta = .{ .arguments = &.{ .string, .string } };
+
+    fn completion_style(name: []const u8) error{InvalidCompletionStyle}!?@import("config").CompletionStyle {
+        if (name.len == 0) return null;
+        return std.meta.stringToEnum(@import("config").CompletionStyle, name) orelse error.InvalidCompletionStyle;
+    }
+
+    fn show_pushed_completions(self: *Self, items: cbor.Raw, style: ?@import("config").CompletionStyle, ctx: Context) Result {
+        const cursor = self.get_primary().cursor;
+        var completions: CompletionState = .{ .row = cursor.row, .col = cursor.col };
+        errdefer completions.deinit(self.allocator);
+        const bucket = try completions.add_bucket(self.allocator, .pushed);
+        bucket.done = true;
+        bucket.count = try write_completion_items(self.allocator, &bucket.data, 0, bucket.source, items, 0, self.file_path orelse "", cursor.row, cursor.col);
+
+        self.end_completion_request();
+        self.completions_refresh_pending = false;
+        const shown = !completions.is_empty();
+        const open_overlay = try self.set_completions(completions, .new, ctx);
+        if (ctx.reply) |reply| if (shown) {
+            self.completions_reply = reply;
+            ctx.set_async_response();
+        } else {
+            _ = reply.send(.{ "completion", "cancelled" });
+        };
+        if (open_overlay) try @import("mainview.zig").open_completions(style, ctx);
+    }
+
+    fn write_completion_items(allocator: std.mem.Allocator, data: *std.ArrayList(u8), token: u32, source: CompletionSource, items: cbor.Raw, first_index: usize, file_path: []const u8, row: usize, col: usize) !usize {
+        var writer: std.Io.Writer.Allocating = .fromArrayList(allocator, data);
+        defer data.* = writer.toArrayList();
+        var iter = items.bytes;
+        const count = cbor.decodeArrayHeader(&iter) catch return error.InvalidCompletionItems;
+        for (first_index..first_index + count) |index| {
+            var item: cbor.Raw = .empty;
+            if (!try cbor.matchValue(&iter, cbor.extract(&item))) return error.InvalidCompletionItems;
+            var resolve_buf: [32]u8 = undefined;
+            const resolve_item: cbor.Raw = .{ .bytes = switch (source) {
+                .provider => |id| cbor.fmt(&resolve_buf, .{ id, index }),
+                else => cbor.fmt(&resolve_buf, index),
+            } };
+            var sort_text_buf: [20]u8 = undefined;
+            const sort_text = std.fmt.bufPrint(&sort_text_buf, "{d:0>10}", .{index}) catch unreachable;
+            try lsp_types.write_completion_item(&writer.writer, token, file_path, row, col, false, item, resolve_item, sort_text);
+        }
+        return count;
     }
 
     pub fn select(self: *Self, ctx: Context) Result {
@@ -9861,6 +10080,9 @@ pub const Editor = struct {
     // exports for unittests
     pub const test_internal = struct {
         pub const compute_jump_labels = private.compute_jump_labels;
+        pub const CompletionRequest = private.CompletionRequest;
+        pub const CompletionState = private.CompletionState;
+        pub const CompletionItemSource = private.CompletionItemSource;
 
         pub const CurSelsInserter = struct {
             cursels: []?CurSel,
@@ -10254,6 +10476,7 @@ pub const EditorWidget = struct {
             self.last_btn_y = y_;
             self.last_btn_x = x_;
         }
+        const mouse = tui.get_mouse_commands();
         if (self.last_btn == .left) {
             const click_time_ms = root_mod.get_now().toMilliseconds() - self.last_btn_time_ms;
             if (click_time_ms <= double_click_time_ms and
@@ -10262,22 +10485,30 @@ pub const EditorWidget = struct {
             {
                 if (self.last_btn_count == 2) {
                     self.last_btn_count = 3;
+                    if (mouse.triple_click) |name| return run_mouse_command(name, y_, x_, actions);
                     try self.editor.primary_triple_click(y_, x_);
                     return;
                 }
                 self.last_btn_count = 2;
+                if (mouse.double_click) |name| return run_mouse_command(name, y_, x_, actions);
                 try self.editor.primary_double_click(y_, x_);
                 return;
             }
         }
         self.last_btn_count = 1;
+        if (mouse.click) |name| return run_mouse_command(name, y_, x_, actions);
         try self.editor.primary_click(y_, x_, actions);
         return;
     }
 
     fn mouse_drag_button1(self: *Self, coord: MouseEvent.Coord) Result {
         const y_, const x_ = self.mouse_pos_abs(coord);
+        if (tui.get_mouse_commands().drag) |name| return run_mouse_command(name, y_, x_, .{});
         self.editor.primary_drag(y_, x_, root_mod.get_now());
+    }
+
+    fn run_mouse_command(name: []const u8, y: c_int, x: c_int, actions: tui.MouseActions) Result {
+        return command.executeName(name, command.fmt(.{ y, x, actions.alt_click, actions.jump }));
     }
 
     fn mouse_click_button2(self: *Self, coord: MouseEvent.Coord, actions: tui.MouseActions) Result {

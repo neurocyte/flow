@@ -445,7 +445,7 @@ const emoji_constraint: gpu.Constraint = .{
 fn selectConstraint(cp: u21, emoji: bool) gpu.Constraint {
     if (emoji) return emoji_constraint;
     if (nerd_font_attributes.getConstraint(cp)) |c| return c;
-    if (isSymbol(cp)) return .{ .size = .fit };
+    if (isSymbol(cp) or isBlockSymbol(cp)) return .{ .size = .fit };
     return .{};
 }
 

@@ -5,6 +5,9 @@ const cbor = @import("cbor");
 const EventHandler = @import("EventHandler");
 const Plane = @import("renderer").Plane;
 const project_manager = @import("project_manager");
+const spinner = @import("Buffer").unicode.spinner;
+const spinner_frame_ms = @import("Buffer").unicode.spinner_frame_ms;
+const root = @import("soft_root").root;
 
 const Widget = @import("../Widget.zig");
 const Button = @import("../Button.zig");
@@ -16,6 +19,7 @@ const LspStatus = project_manager.LspStatus;
 
 allocator: std.mem.Allocator,
 servers: std.StringHashMapUnmanaged(LspStatus) = .empty,
+pending: std.ArrayList(u8) = .empty,
 
 const Self = @This();
 const ButtonType = Button.Options(Self).ButtonType;
@@ -47,6 +51,7 @@ pub fn ctx_deinit(self: *Self) void {
     var i = self.servers.iterator();
     while (i.next()) |p| self.allocator.free(p.key_ptr.*);
     self.servers.deinit(self.allocator);
+    self.pending.deinit(self.allocator);
 }
 
 fn on_click(_: *Self, btn: *ButtonType, _: Widget.Pos) void {
@@ -61,6 +66,13 @@ fn receive_filter(self: *Self, _: tp.pid_ref, m: tp.message) MessageFilter.Error
         try self.set(lsp_name, status);
         if (tui.frames_rendered() > 0)
             Widget.need_render();
+        return true;
+    }
+    var tags: []const u8 = undefined;
+    if (try cbor.match(m.buf, .{ "completion_pending", tp.extract(&tags) })) {
+        self.pending.clearRetainingCapacity();
+        try self.pending.appendSlice(self.allocator, tags);
+        Widget.need_render();
         return true;
     }
     if (try cbor.match(m.buf, .{ "PRJ", "open_done", tp.more })) {
@@ -90,14 +102,23 @@ fn current(self: *Self) ?Current {
 
 fn symbol(status: LspStatus) []const u8 {
     return switch (status) {
-        .running, .starting => "󰒋 ",
+        .running, .starting => tui.server_icon ++ " ",
         else => "󰅚 ",
     };
 }
 
+fn spinner_frame() []const u8 {
+    const ms: u64 = @intCast(@max(0, root.get_now().toMilliseconds()));
+    return spinner[(ms / spinner_frame_ms) % spinner.len];
+}
+
 fn format(self: *Self, buf: []u8) []const u8 {
-    const server = self.current() orelse return "";
     var writer: std.Io.Writer = .fixed(buf);
+    if (self.pending.items.len > 0) {
+        writer.print(" {s} {s}\u{00A0}", .{ spinner_frame(), self.pending.items }) catch {};
+        return writer.buffered();
+    }
+    const server = self.current() orelse return "";
     const sym = symbol(server.status);
     switch (server.status) {
         .running => writer.print(" {s}", .{sym}) catch {},
@@ -126,6 +147,11 @@ pub fn render(self: *Self, btn: *ButtonType, theme: *const Widget.Theme) bool {
     btn.plane.set_style(bg_style);
     btn.plane.fill(" ");
     btn.plane.home();
+    if (self.pending.items.len > 0) {
+        btn.plane.set_style(.{ .fg = theme.editor_information.fg });
+        _ = btn.plane.putstr(text) catch {};
+        return true;
+    }
     switch ((self.current() orelse return false).status) {
         .starting => btn.plane.set_style(.{ .fg = theme.editor_warning.fg }),
         .running => btn.plane.set_style(.{ .fg = theme.editor_information.fg }),

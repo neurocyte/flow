@@ -66,7 +66,7 @@ pub const open_close_pairs = [_]struct { []const u8, []const u8 }{
     .{ "¡", "!" },
 };
 
-const spinner = [_][]const u8{
+pub const spinner = [_][]const u8{
     "⠋",
     "⠙",
     "⠹",
@@ -77,6 +77,8 @@ const spinner = [_][]const u8{
     "⠧",
     "⠇",
 };
+
+pub const spinner_frame_ms = 80;
 
 const spinner_short = [_][]const u8{
     "⠋",

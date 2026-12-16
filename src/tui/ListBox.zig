@@ -199,9 +199,15 @@ pub fn State(ctx_type: type) type {
         }
 
         pub fn add_header(self: *Self, w_: Widget) !*Widget {
-            try self.list.add(w_);
+            try self.list.insert(self.header_count, w_);
             self.header_count += 1;
-            return &self.list.widgets.items[self.list.widgets.items.len - 1].widget;
+            return &self.list.widgets.items[self.header_count - 1].widget;
+        }
+
+        pub fn remove_header(self: *Self, n: usize) void {
+            if (n >= self.header_count) return;
+            self.list.delete(n);
+            self.header_count -= 1;
         }
 
         pub fn add_item(self: *Self, label: []const u8) !void {

@@ -37,6 +37,7 @@ const Widget = @import("Widget.zig");
 const WidgetList = @import("WidgetList.zig");
 const WidgetStack = @import("WidgetStack.zig");
 const ed = @import("editor.zig");
+const CompletionProviders = @import("CompletionProviders.zig");
 const buffer_lsp = @import("buffer_lsp.zig");
 const home = @import("home.zig");
 const LspInfo = @import("lsp_info.zig");
@@ -95,6 +96,7 @@ last_match_text: ?[]const u8 = null,
 location_history_: location_history,
 info_history_: info_history,
 buffer_manager: Buffer.Manager,
+completion_providers: CompletionProviders = .{},
 filelist_streams: std.array_hash_map.Auto(FileList.Stream, StreamInfo) = .empty,
 next_filelist_stream: FileList.Stream = FileList.stream_first_dynamic,
 filelists: FileList.Manager = undefined,
@@ -212,6 +214,7 @@ pub fn create(allocator: std.mem.Allocator) CreateError!Widget {
 }
 
 pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+    self.completion_providers.deinit(self.allocator);
     self.bottom_area.deinit();
     self.hide_link_line();
     self.link_line_overlay.deinit(allocator);
@@ -3068,25 +3071,25 @@ const cmds = struct {
     pub const add_diagnostic_meta: Meta = .{ .arguments = &.{ .string, .string, .string, .string, .integer, .integer, .integer, .integer, .integer, .string, .array, .string } };
 
     pub fn add_completion(self: *Self, ctx: Ctx) Result {
-        var file_path: []const u8 = undefined;
+        var token: u32 = undefined;
         var row: usize = undefined;
         var col: usize = undefined;
         var is_incomplete: bool = undefined;
 
         if (!try ctx.args.match(.{
-            tp.extract(&file_path),
+            tp.extract(&token),
+            tp.string, // file_path
             tp.extract(&row),
             tp.extract(&col),
             tp.extract(&is_incomplete),
             tp.more,
         })) return error.InvalidAddDiagnosticArgument;
-        var file_path_buf: [std.fs.max_path_bytes]u8 = undefined;
-        file_path = project_manager.normalize_file_path(file_path, &file_path_buf);
-        if (self.get_editor_for_file(file_path)) |editor|
-            try editor.add_completion(row, col, is_incomplete, ctx.args);
+        if (self.get_editor_for_completion(token)) |editor|
+            try editor.add_completion(token, row, col, is_incomplete, ctx.args);
     }
     pub const add_completion_meta: Meta = .{
         .arguments = &.{
+            .integer, // token
             .string, // file_path
             .integer, // row
             .integer, // col
@@ -3099,16 +3102,13 @@ const cmds = struct {
             .string, // documentation
             .string, // documentation_kind
             .string, // sortText
+            .string, // insertText
             .integer, // insertTextFormat
             .string, // textEdit_newText
-            .integer, // insert.begin.row
-            .integer, // insert.begin.col
-            .integer, // insert.end.row
-            .integer, // insert.end.col
-            .integer, // replace.begin.row
-            .integer, // replace.begin.col
-            .integer, // replace.end.row
-            .integer, // replace.end.col
+            .any, // insert range or null
+            .any, // replace range or null
+            .array, // additionalTextEdits
+            .any, // item
         },
     };
 
@@ -3309,35 +3309,103 @@ const cmds = struct {
     };
 
     pub fn add_completion_done(self: *Self, ctx: Ctx) Result {
-        var file_path: []const u8 = undefined;
-        var row: usize = undefined;
-        var col: usize = undefined;
+        var token: u32 = undefined;
 
         if (!try ctx.args.match(.{
-            tp.extract(&file_path),
-            tp.extract(&row),
-            tp.extract(&col),
+            tp.extract(&token),
+            tp.more,
         })) return error.InvalidAddDiagnosticArgument;
-        var file_path_buf: [std.fs.max_path_bytes]u8 = undefined;
-        file_path = project_manager.normalize_file_path(file_path, &file_path_buf);
-        if (self.get_active_editor()) |editor| if (std.mem.eql(u8, file_path, editor.file_path orelse "")) {
-            const open_completions = try editor.add_completion_done(.empty_from(ctx));
-            if (open_completions) {
-                switch (tui.config().completion_style) {
-                    .palette => try tui.open_overlay(@import("mode/overlay/completion_palette.zig").Type, .empty_from(ctx)),
-                    .dropdown => try tui.open_overlay(@import("mode/overlay/completion_dropdown.zig").Type, .empty_from(ctx)),
-                }
-                tui.need_render(@src());
-            }
-        };
+        const editor = self.get_editor_for_completion(token) orelse return;
+        editor.add_completion_done(token);
+        return self.completion_source_changed(editor, token, ctx);
     }
+
     pub const add_completion_done_meta: Meta = .{
         .arguments = &.{
+            .integer, // token
             .string, // file_path
             .integer, // row
             .integer, // col
         },
     };
+
+    /// replies ["completion_provider", id], then sends completion requests on the same reply
+    pub fn register_completion_provider(self: *Self, ctx: Ctx) Result {
+        const reply = ctx.reply orelse return error.RemoteClientRequired;
+        var registration: cbor.Raw = .empty;
+        if (!try ctx.args.match(.{tp.extract(&registration)}))
+            return error.InvalidRegisterCompletionProviderArgument;
+        const id = try self.completion_providers.register(self.allocator, registration, reply);
+        errdefer self.completion_providers.remove(self.allocator, id);
+        const provider = self.completion_providers.get(id) orelse return error.InvalidCompletionProvider;
+        if (tui.egc_chunk_width(provider.tag, 0, 1) > CompletionProviders.max_tag_cols)
+            return error.CompletionProviderTagTooLong;
+        const actor = tp.pid.from_id(reply.piid) orelse return error.Dead;
+        defer actor.deinit();
+        try actor.link();
+        try reply.send(.{ "completion_provider", id }).check();
+    }
+    pub const register_completion_provider_meta: Meta = .{
+        .description = "Register a remote completion provider",
+        .arguments = &.{.object},
+    };
+
+    pub fn provide_completions(self: *Self, ctx: Ctx) Result {
+        var token: u32 = 0;
+        var id: CompletionProviders.Id = 0;
+        var items: cbor.Raw = .empty;
+        var progress: CompletionProviders.Progress = .final;
+        if (!(try ctx.args.match(.{ tp.extract(&token), tp.extract(&id), tp.extract(&items) }) or
+            try ctx.args.match(.{ tp.extract(&token), tp.extract(&id), tp.extract(&items), tp.extract(&progress) })))
+            return error.InvalidProvideCompletionsArgument;
+        if (self.completion_providers.get(id) == null) return error.UnknownCompletionProvider;
+        const editor = self.get_editor_for_completion(token) orelse return;
+        try editor.provide_completions(token, id, items, progress);
+        return self.completion_source_changed(editor, token, ctx);
+    }
+    pub const provide_completions_meta: Meta = .{
+        .arguments = &.{
+            .integer, // token
+            .integer, // provider id
+            .array, // items - LSP CompletionItems
+            .string, // more or final
+        },
+    };
+
+    pub fn completion_timeout(self: *Self, ctx: Ctx) Result {
+        var token: u32 = 0;
+        if (!try ctx.args.match(.{tp.extract(&token)}))
+            return error.InvalidCompletionTimeoutArgument;
+        const editor = self.get_editor_for_completion(token) orelse return;
+        editor.completion_timeout(token);
+        return self.completion_source_changed(editor, token, ctx);
+    }
+    pub const completion_timeout_meta: Meta = .{ .arguments = &.{.integer} };
+
+    pub fn completion_indicator(self: *Self, ctx: Ctx) Result {
+        var token: u32 = 0;
+        if (!try ctx.args.match(.{tp.extract(&token)}))
+            return error.InvalidCompletionIndicatorArgument;
+        const editor = self.get_editor_for_completion(token) orelse return;
+        editor.completion_indicator(token);
+    }
+    pub const completion_indicator_meta: Meta = .{ .arguments = &.{.integer} };
+
+    /// ["completion_provider", id, name, tag, file_types, trigger_chars, priority] for each registration
+    pub fn get_completion_providers(self: *Self, ctx: Ctx) Result {
+        const reply = ctx.reply orelse return;
+        for (self.completion_providers.providers.items) |provider|
+            try reply.send(.{
+                "completion_provider",
+                provider.id,
+                provider.name,
+                provider.tag,
+                provider.file_types,
+                provider.trigger_chars,
+                provider.priority,
+            }).check();
+    }
+    pub const get_completion_providers_meta: Meta = .{};
 
     pub fn rename_symbol_item(self: *Self, ctx: Ctx) Result {
         var iter = ctx.args.buf;
@@ -4263,6 +4331,41 @@ pub fn get_editor_for_file(self: *Self, file_path: []const u8) ?*ed.Editor {
         const editor = view.widget.get("editor") orelse continue;
         if (editor.dynamic_cast(ed.EditorWidget)) |p|
             if (std.mem.eql(u8, p.editor.file_path orelse continue, file_path))
+                return &p.editor;
+    }
+    return null;
+}
+
+pub fn actor_exited(self: *Self, actor: tp.piid, ctx: command.Context) !bool {
+    const id = self.completion_providers.actor_exited(self.allocator, actor) orelse return false;
+    for (self.views.widgets.items) |*view| {
+        const editor_widget = view.widget.get("editor") orelse continue;
+        const editor = &(editor_widget.dynamic_cast(ed.EditorWidget) orelse continue).editor;
+        const token = editor.completion_provider_exited(id) orelse continue;
+        try self.completion_source_changed(editor, token, ctx);
+    }
+    return true;
+}
+
+fn completion_source_changed(self: *Self, editor: *ed.Editor, token: u32, ctx: command.Context) !void {
+    if (self.get_active_editor() != editor) return editor.drop_completion(token);
+    if (try editor.publish_completions(token, .empty_from(ctx)))
+        try open_completions(null, ctx);
+}
+
+pub fn open_completions(style: ?@import("config").CompletionStyle, ctx: command.Context) !void {
+    switch (style orelse tui.config().completion_style) {
+        .palette => try tui.open_overlay(@import("mode/overlay/completion_palette.zig").Type, .empty_from(ctx)),
+        .dropdown => try tui.open_overlay(@import("mode/overlay/completion_dropdown.zig").Type, .empty_from(ctx)),
+    }
+    tui.need_render(@src());
+}
+
+pub fn get_editor_for_completion(self: *Self, token: u32) ?*ed.Editor {
+    for (self.views.widgets.items) |*view| {
+        const editor = view.widget.get("editor") orelse continue;
+        if (editor.dynamic_cast(ed.EditorWidget)) |p|
+            if (p.editor.owns_completion(token))
                 return &p.editor;
     }
     return null;

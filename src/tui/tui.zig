@@ -41,6 +41,8 @@ const DbusClient = @import("DbusClient.zig");
 const RcServer = @import("RcServer");
 const Terminal = @import("Terminal");
 
+pub const server_icon = "󰒋";
+
 // exports for unittesting
 pub const exports = struct {
     pub const mode = struct {
@@ -54,6 +56,7 @@ pub const exports = struct {
     pub const info_box_placement = @import("info_box_placement.zig");
     pub const info_history = @import("info_history.zig");
     pub const link_dispatch = @import("link_dispatch.zig");
+    pub const CompletionProviders = @import("CompletionProviders.zig");
 };
 
 const Allocator = std.mem.Allocator;
@@ -889,6 +892,9 @@ fn receive_safe(self: *Self, from: tp.pid_ref, m: tp.message) !void {
         return;
     };
 
+    if (try m.match(.{ "exit", tp.more })) if (mainview()) |mv| if (try mv.actor_exited(from.instance_id(), ctx))
+        return;
+
     if (try m.match(.{ "exit", tp.more })) {
         if (try m.match(.{ tp.string, "normal" }) or
             try m.match(.{ tp.string, "timeout_error", 125, "Operation aborted." }) or //linux
@@ -1080,6 +1086,9 @@ fn receive_safe(self: *Self, from: tp.pid_ref, m: tp.message) !void {
         self.config_file_changed(renamed_to);
         return;
     }
+
+    if (try m.match(.{ "completion_pending", tp.more }))
+        return;
 
     return tp.unexpected(m);
 }
@@ -3201,6 +3210,11 @@ const cmds = struct {
     }
     pub const move_to_char_meta: Meta = .{ .description = "Move to character" };
 
+    pub fn get_char_command(self: *Self, ctx: Ctx) Result {
+        return enter_mini_mode(self, @import("mode/mini/char_command.zig"), ctx);
+    }
+    pub const get_char_command_meta: Meta = .{ .description = "Read a character and run a command with it", .arguments = &.{ .string, .string } };
+
     pub fn replace(self: *Self, ctx: Ctx) Result {
         return enter_mini_mode(self, @import("mode/mini/replace.zig"), ctx);
     }
@@ -4224,6 +4238,13 @@ pub fn is_cursor_beam() bool {
     };
 }
 
+pub fn get_mouse_commands() keybind.MouseCommands {
+    const self = current();
+    if (self.input_mode_outer_) |*mode| return mode.mouse;
+    if (self.input_mode_) |*mode| return mode.mouse;
+    return .{};
+}
+
 pub fn get_selection_style() @import("Buffer").Selection.Style {
     return if (current().input_mode_) |mode| mode.selection_style else .normal;
 }
@@ -4250,18 +4271,22 @@ pub fn get_buffer_state_indicator(buffer: *const @import("Buffer")) []const u8 {
     };
 }
 
-pub fn render_file_icon(self: *renderer.Plane, icon: []const u8, color: u24) usize {
+pub fn render_file_icon_color(self: *renderer.Plane, icon: []const u8, color: Widget.Theme.Color) usize {
     if (!config().show_fileicons) return 0;
     var cell = self.cell_init();
     _ = self.at_cursor_cell(&cell) catch return;
-    if (!(color == 0xFFFFFF or color == 0x000000 or color == 0x000001)) {
-        cell.set_fg_rgb(@intCast(color)) catch {};
+    if (!(color.color == 0xFFFFFF or color.color == 0x000000 or color.color == 0x000001)) {
+        cell.set_style_fg(.{ .fg = color });
     }
     _ = self.cell_load(&cell, icon) catch {};
     _ = self.putc(&cell) catch {};
     self.cursor_move_rel(0, 1) catch {};
     _ = self.print(" ", .{}) catch {};
     return 3;
+}
+
+pub fn render_file_icon(self: *renderer.Plane, icon: []const u8, color: u24) usize {
+    return render_file_icon_color(self, icon, .{ .color = color });
 }
 
 pub fn render_match_cell(self: *renderer.Plane, y: usize, x: usize, theme_: *const Widget.Theme) !void {
@@ -4283,7 +4308,7 @@ fn render_file_item(
     icon: []const u8,
     color: u24,
     indicator: []const u8,
-    matches_cbor: []const u8,
+    matches_cbor: cbor.Raw,
     active: bool,
     selected: bool,
     hover: bool,
@@ -4312,7 +4337,7 @@ fn render_file_item(
     self.set_style(style_hint);
     _ = self.print_aligned_right(0, "{s}\u{00A0}", .{indicator}) catch {};
 
-    var iter = matches_cbor;
+    var iter = matches_cbor.bytes;
     var index: usize = 0;
     var len = cbor.decodeArrayHeader(&iter) catch return false;
     while (len > 0) : (len -= 1) {
@@ -4323,32 +4348,32 @@ fn render_file_item(
     return false;
 }
 
-pub fn render_file_item_cbor(self: *renderer.Plane, file_item_cbor: []const u8, active: bool, selected: bool, hover: bool, theme_: *const Widget.Theme) bool {
-    var iter = file_item_cbor;
+pub fn render_file_item_cbor(self: *renderer.Plane, file_item_cbor: cbor.Raw, active: bool, selected: bool, hover: bool, theme_: *const Widget.Theme) bool {
+    var iter = file_item_cbor.bytes;
     var file_path_: []const u8 = undefined;
     var icon: []const u8 = undefined;
     var color: u24 = undefined;
     var indicator: []const u8 = undefined;
-    var matches_cbor: []const u8 = undefined;
+    var matches_cbor: cbor.Raw = .empty;
 
     if (!(cbor.matchString(&iter, &file_path_) catch false)) @panic("invalid buffer file path");
     if (!(cbor.matchString(&iter, &icon) catch false)) @panic("invalid buffer file type icon");
     if (!(cbor.matchInt(u24, &iter, &color) catch false)) @panic("invalid buffer file type color");
     if (!(cbor.matchString(&iter, &indicator) catch false)) indicator = "";
 
-    if (!(cbor.matchValue(&iter, cbor.extract_cbor(&matches_cbor)) catch false)) @panic("invalid matches cbor");
+    if (!(cbor.matchValue(&iter, cbor.extract(&matches_cbor)) catch false)) @panic("invalid matches cbor");
     return render_file_item(self, file_path_, icon, color, indicator, matches_cbor, active, selected, hover, theme_);
 }
 
-pub fn render_symbol(
+pub fn render_symbol_color(
     self: *renderer.Plane,
     indent: u8,
     symbol: []const u8,
     icon: []const u8,
-    color: u24,
+    color: Widget.Theme.Color,
     detail: []const u8,
     description: []const u8,
-    matches_cbor: []const u8,
+    matches_cbor: cbor.Raw,
     active: bool,
     selected: bool,
     hover: bool,
@@ -4356,6 +4381,8 @@ pub fn render_symbol(
     detail_suffix: []const u8,
     description_suffix: []const u8,
     detail_prefix: []const u8,
+    tag: []const u8,
+    tag_cols: usize,
 ) bool {
     const style_base = theme_.editor_widget;
     const style_symbol = if (active) theme_.editor_cursor else if (hover or selected) theme_.editor_selection else theme_.editor_widget;
@@ -4373,7 +4400,7 @@ pub fn render_symbol(
     self.set_style(style_description);
     render_pointer(self, selected);
 
-    const icon_width = render_file_icon(self, icon, color);
+    const icon_width = render_file_icon_color(self, icon, color);
 
     self.set_style(style_symbol);
 
@@ -4384,13 +4411,19 @@ pub fn render_symbol(
     self.set_style(style_detail);
     _ = self.print("{s}{s}{s}", .{ detail_prefix, detail, detail_suffix }) catch {};
 
+    const blanks: [16]u8 = @splat(' ');
+    const tag_area = blanks[0..if (tag_cols > 0) @min(tag_cols + 1, blanks.len) else 0];
     var lines = std.mem.splitScalar(u8, description, '\n');
     if (lines.next()) |desc| {
         self.set_style(style_description);
-        _ = self.print_right(" {s}{s} ", .{ desc, description_suffix }) catch {};
+        _ = self.print_right(" {s}{s} {s}", .{ desc, description_suffix, tag_area }) catch {};
+    }
+    if (tag_cols > 0) {
+        self.set_style(style_detail);
+        _ = self.print_aligned_right(0, "{s}\u{00A0}", .{tag}) catch {};
     }
 
-    var iter = matches_cbor;
+    var iter = matches_cbor.bytes;
     var index: usize = 0;
     var len = cbor.decodeArrayHeader(&iter) catch return false;
     while (len > 0) : (len -= 1) {
@@ -4400,6 +4433,46 @@ pub fn render_symbol(
         } else break;
     }
     return false;
+}
+
+pub fn render_symbol(
+    self: *renderer.Plane,
+    indent: u8,
+    symbol: []const u8,
+    icon: []const u8,
+    color: u24,
+    detail: []const u8,
+    description: []const u8,
+    matches_cbor: cbor.Raw,
+    active: bool,
+    selected: bool,
+    hover: bool,
+    theme_: *const Widget.Theme,
+    detail_suffix: []const u8,
+    description_suffix: []const u8,
+    detail_prefix: []const u8,
+    tag: []const u8,
+    tag_cols: usize,
+) bool {
+    return render_symbol_color(
+        self,
+        indent,
+        symbol,
+        icon,
+        .{ .color = color },
+        detail,
+        description,
+        matches_cbor,
+        active,
+        selected,
+        hover,
+        theme_,
+        detail_suffix,
+        description_suffix,
+        detail_prefix,
+        tag,
+        tag_cols,
+    );
 }
 
 fn get_or_create_theme_file(self: *Self, allocator: std.mem.Allocator, buffer: []u8) ![]const u8 {

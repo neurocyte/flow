@@ -134,7 +134,7 @@
             ["v", "enter_mode", "select"],
 
             ["G", "goto_line"],
-            ["g g", "goto_line_vim"],
+            ["g g", "goto_line_helix"],
             ["g e", "move_buffer_end"],
             ["g f", "open_file"],
             ["g h", "move_begin"],
@@ -415,7 +415,7 @@
             ["end", "extend_to_line_end"],
             ["v", "enter_mode", "normal"],
 
-            ["g g", "select_to_line_vim"],
+            ["g g", "select_to_line_helix"],
             ["g e", "select_buffer_end"],
             ["g f", "open_file"],
             ["g h", "move_begin"],

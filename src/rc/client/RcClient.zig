@@ -283,6 +283,8 @@ const Process = struct {
         } else if (try m.match(.{"release"})) {
             self.holds -|= 1;
             return self.disconnect_when_done();
+        } else if (try m.match(.{"failed"})) {
+            self.failed += 1;
         } else if (try m.match(.{"disconnect"})) {
             self.disconnecting = true;
             return self.disconnect_when_done();

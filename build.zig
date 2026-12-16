@@ -517,12 +517,15 @@ pub fn build_exe(
         .root_source_file = b.path("src/snippet.zig"),
     });
 
-    const lsp_types_mod = b.createModule(.{
-        .root_source_file = b.path("src/lsp_types.zig"),
-    });
-
     const TypedInt_mod = b.createModule(.{
         .root_source_file = b.path("src/TypedInt.zig"),
+        .imports = &.{
+            .{ .name = "cbor", .module = cbor_mod },
+        },
+    });
+
+    const cbor_sso_mod = b.createModule(.{
+        .root_source_file = b.path("src/cbor_sso.zig"),
         .imports = &.{
             .{ .name = "cbor", .module = cbor_mod },
         },
@@ -544,6 +547,14 @@ pub fn build_exe(
         .imports = &.{
             .{ .name = "cbor", .module = cbor_mod },
             .{ .name = "dizzy", .module = dizzy_dep.module("dizzy") },
+        },
+    });
+
+    const lsp_types_mod = b.createModule(.{
+        .root_source_file = b.path("src/lsp_types.zig"),
+        .imports = &.{
+            .{ .name = "cbor", .module = cbor_mod },
+            .{ .name = "EditSet", .module = EditSet_mod },
         },
     });
 
@@ -1139,6 +1150,21 @@ pub fn build_exe(
         break :blk b.addRunArtifact(tests);
     };
 
+    const cbor_sso_test_run_cmd = blk: {
+        const tests = b.addTest(.{
+            .name = "test-cbor_sso",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/cbor_sso.zig"),
+                .target = target,
+                .optimize = optimize,
+            }),
+            .filters = test_filters,
+        });
+        tests.root_module.addImport("cbor", cbor_mod);
+        if (install_tests) b.installArtifact(tests);
+        break :blk b.addRunArtifact(tests);
+    };
+
     const match_test_run_cmd = blk: {
         const tests = b.addTest(.{
             .name = "test-match",
@@ -1615,6 +1641,7 @@ pub fn build_exe(
             .{ .name = "FileStore", .module = FileStore_mod },
             .{ .name = "EditorConfig", .module = EditorConfig_mod },
             .{ .name = "EditSet", .module = EditSet_mod },
+            .{ .name = "lsp_types", .module = lsp_types_mod },
             .{ .name = "gitignore", .module = gitignore_mod },
         },
     });
@@ -1665,6 +1692,7 @@ pub fn build_exe(
             .{ .name = "MouseEvent", .module = MouseEvent_mod },
             .{ .name = "thespian", .module = thespian_mod },
             .{ .name = "cbor", .module = cbor_mod },
+            .{ .name = "cbor_sso", .module = cbor_sso_mod },
             .{ .name = "config", .module = config_mod },
             .{ .name = "gui_config", .module = gui_config_mod },
             .{ .name = "file_type_config", .module = file_type_config_mod },
@@ -1898,6 +1926,7 @@ pub fn build_exe(
     test_step.dependOn(&match_test_run_cmd.step);
     test_step.dependOn(&editorconfig_test_run_cmd.step);
     test_step.dependOn(&edit_set_test_run_cmd.step);
+    test_step.dependOn(&cbor_sso_test_run_cmd.step);
     test_step.dependOn(&gitignore_test_run_cmd.step);
     if (dbus_test_run_cmd) |cmd| test_step.dependOn(&cmd.step);
     test_step.dependOn(&rc_test_run_cmd.step);

@@ -795,6 +795,7 @@ const Node = union(enum) {
     }
 
     pub fn delete_bytes(self: *const Node, line: usize, pos_: usize, bytes: usize, allocator: Allocator, metrics_: Metrics) !Root {
+        if (bytes == 0) return self;
         const Ctx = struct {
             allocator: Allocator,
             pos: usize,

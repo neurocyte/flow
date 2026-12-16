@@ -20,9 +20,13 @@ pub fn create(allocator: std.mem.Allocator, target: tp.pid_ref, script: Script, 
     pid.deinit();
 }
 
-const Command = struct {
+pub const Command = struct {
     name: []const u8,
     args: []const u8,
+
+    pub fn deinit(self: Command, allocator: std.mem.Allocator) void {
+        free_command(allocator, self);
+    }
 };
 
 pub const Script = struct {
@@ -185,36 +189,44 @@ pub fn parse_file(allocator: std.mem.Allocator, content: []const u8, diag: *Diag
     errdefer commands.deinit();
     var it = std.mem.splitScalar(u8, content, '\n');
     var lineno: usize = 0;
-    while (it.next()) |line_| {
+    while (it.next()) |line| {
         lineno += 1;
-        const line = std.mem.trim(u8, line_, " \t\r");
-        if (line.len == 0 or line[0] == '#') continue;
-        diag.* = .{ .line = lineno, .text = line };
-        const name_end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
-        var rest = line[name_end..];
-
-        var values: std.ArrayList(u8) = .empty;
-        defer values.deinit(allocator);
-        var count: usize = 0;
-        while (true) {
-            rest = std.mem.trimStart(u8, rest, " \t");
-            if (rest.len == 0) break;
-            const end = json_value_end(rest) orelse return error.InvalidScriptValue;
-            const value = cbor.fromJsonAlloc(allocator, rest[0..end]) catch return error.InvalidScriptValue;
-            defer allocator.free(value);
-            try values.appendSlice(allocator, value);
-            count += 1;
-            rest = rest[end..];
-        }
-
-        var args: std.Io.Writer.Allocating = .init(allocator);
-        defer args.deinit();
-        try cbor.writeArrayHeader(&args.writer, count);
-        try args.writer.writeAll(values.items);
-        try commands.append(line[0..name_end], args.written());
+        diag.* = .{ .line = lineno, .text = std.mem.trim(u8, line, " \t\r") };
+        const command = try parse_line(allocator, line) orelse continue;
+        errdefer free_command(allocator, command);
+        try commands.list.append(allocator, command);
     }
     diag.* = .{};
     return commands.to_script();
+}
+
+pub fn parse_line(allocator: std.mem.Allocator, line_: []const u8) !?Command {
+    const line = std.mem.trim(u8, line_, " \t\r");
+    if (line.len == 0 or line[0] == '#') return null;
+    const name_end = std.mem.indexOfAny(u8, line, " \t") orelse line.len;
+    var rest = line[name_end..];
+
+    var values: std.ArrayList(u8) = .empty;
+    defer values.deinit(allocator);
+    var count: usize = 0;
+    while (true) {
+        rest = std.mem.trimStart(u8, rest, " \t");
+        if (rest.len == 0) break;
+        const end = json_value_end(rest) orelse return error.InvalidScriptValue;
+        const value = cbor.fromJsonAlloc(allocator, rest[0..end]) catch return error.InvalidScriptValue;
+        defer allocator.free(value);
+        try values.appendSlice(allocator, value);
+        count += 1;
+        rest = rest[end..];
+    }
+
+    var args: std.Io.Writer.Allocating = .init(allocator);
+    defer args.deinit();
+    try cbor.writeArrayHeader(&args.writer, count);
+    try args.writer.writeAll(values.items);
+    const name = try allocator.dupe(u8, line[0..name_end]);
+    errdefer allocator.free(name);
+    return .{ .name = name, .args = try allocator.dupe(u8, args.written()) };
 }
 
 fn json_value_end(text: []const u8) ?usize {
