@@ -105,6 +105,12 @@ pub fn shutdown() void {
     pid.send(.{"shutdown"}) catch {};
 }
 
+pub fn shutdown_restarted(shut_down: tp.pid_ref) void {
+    const pid = tp.env.get().proc(module_name);
+    if (pid.expired() or pid.instance_id() == shut_down.instance_id()) return;
+    pid.send(.{"shutdown"}) catch {};
+}
+
 pub fn request_file_store() ProjectManagerError!void {
     return send(.{"request_file_store"});
 }

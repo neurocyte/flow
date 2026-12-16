@@ -777,6 +777,7 @@ fn receive_safe(self: *Self, from: tp.pid_ref, m: tp.message) !void {
         return;
     }
     if (try m.match(.{ "project_manager", "shutdown" })) {
+        project_manager.shutdown_restarted(from);
         return tp.exit(self.final_exit);
     }
 
