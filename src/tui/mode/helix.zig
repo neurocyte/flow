@@ -214,6 +214,44 @@ fn range_edit(ctx: command.Context, edit: SelectionEdit) command.Result {
     ed.clamp(ctx.now);
 }
 
+fn search_helix(ctx: command.Context, direction: enum { forward, backward }) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    const primary = ed.get_primary();
+    const sel = range_of(root, primary, ed.metrics);
+    switch (direction) {
+        .forward => {
+            primary.cursor = normalized(sel).end;
+            try ed.goto_next_match(ctx);
+        },
+        .backward => {
+            primary.cursor = normalized(sel).begin;
+            try ed.goto_prev_match(ctx);
+        },
+    }
+    const found = ed.get_primary();
+    const match = normalized(found.selection orelse return);
+    set_range(root, found, if (is_forward(sel)) match else reversed(match), ed.metrics);
+}
+
+const MouseArgs = struct { y: c_int, x: c_int, alt_click: bool = false, jump: bool = false };
+
+fn mouse_args(ctx: command.Context) !MouseArgs {
+    var args: MouseArgs = .{ .y = 0, .x = 0 };
+    if (!try ctx.args.match(.{ tp.extract(&args.y), tp.extract(&args.x), tp.extract(&args.alt_click), tp.extract(&args.jump) }))
+        return error.InvalidMouseArgument;
+    return args;
+}
+
+fn mouse_pos(ed: *Editor, root: Buffer.Root, args: MouseArgs) ?Cursor {
+    if (args.y < 0 or args.x < 0) return null;
+    var pos: Cursor = .{};
+    pos.move_abs(root, &ed.view, @intCast(args.y), @intCast(args.x), ed.metrics) catch return null;
+    pos.target = pos.col;
+    return pos;
+}
+
 fn flip_range(_: Buffer.Root, sel: Selection, _: Buffer.Metrics) error{Stop}!Selection {
     return reversed(sel);
 }
@@ -744,6 +782,92 @@ const cmds_ = struct {
         try object_selection(ctx, collapse_range);
     }
     pub const collapse_selections_meta: Meta = .{ .description = "Collapse selection onto a single cursor" };
+
+    pub fn mouse_click_helix(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const click = try mouse_args(ctx);
+        try ed.primary_click(click.y, click.x, .{ .alt_click = click.alt_click, .jump = click.jump });
+        if (click.jump) return;
+        const root = try ed.buf_root();
+        const primary = ed.get_primary();
+        set_range(root, primary, range_of(root, primary, ed.metrics), ed.metrics);
+    }
+    pub const mouse_click_helix_meta: Meta = .{ .arguments = &.{ .integer, .integer, .boolean, .boolean } };
+
+    pub fn mouse_click_extend_helix(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const click = try mouse_args(ctx);
+        if (click.alt_click or click.jump) return mouse_click_helix(undefined, ctx);
+        const root = try ed.buf_root();
+        const pos = mouse_pos(ed, root, click) orelse return;
+        const sel = range_of(root, ed.get_primary(), ed.metrics);
+        ed.cancel_all_selections();
+        set_range(root, ed.get_primary(), put_cursor(root, sel, pos, .extend, ed.metrics), ed.metrics);
+        ed.clamp(ctx.now);
+    }
+    pub const mouse_click_extend_helix_meta: Meta = .{ .arguments = &.{ .integer, .integer, .boolean, .boolean } };
+
+    pub fn mouse_double_click_helix(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const root = try ed.buf_root();
+        const pos = mouse_pos(ed, root, try mouse_args(ctx)) orelse return;
+        var word: CurSel = .{ .cursor = pos };
+        select_inner_word(root, &word, ed.metrics) catch {};
+        ed.cancel_all_selections();
+        set_range(root, ed.get_primary(), normalized(word.selection orelse .from_cursor(&pos)), ed.metrics);
+        ed.clamp(ctx.now);
+    }
+    pub const mouse_double_click_helix_meta: Meta = .{ .arguments = &.{ .integer, .integer, .boolean, .boolean } };
+
+    pub fn mouse_triple_click_helix(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const root = try ed.buf_root();
+        const pos = mouse_pos(ed, root, try mouse_args(ctx)) orelse return;
+        var line: Selection = .from_cursor(&pos);
+        line.begin.move_begin();
+        line.end.move_end(root, ed.metrics);
+        line.end.move_right(root, ed.metrics) catch {};
+        ed.cancel_all_selections();
+        set_range(root, ed.get_primary(), line, ed.metrics);
+        ed.clamp(ctx.now);
+    }
+    pub const mouse_triple_click_helix_meta: Meta = .{ .arguments = &.{ .integer, .integer, .boolean, .boolean } };
+
+    pub fn mouse_drag_helix(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const drag = try mouse_args(ctx);
+        const root = try ed.buf_root();
+        const pos = mouse_pos(ed, root, .{ .y = @max(drag.y, 0), .x = @max(drag.x, 0) }) orelse return;
+        const primary = ed.get_primary();
+        set_range(root, primary, put_cursor(root, range_of(root, primary, ed.metrics), pos, .extend, ed.metrics), ed.metrics);
+        ed.clamp(ctx.now);
+    }
+    pub const mouse_drag_helix_meta: Meta = .{ .arguments = &.{ .integer, .integer, .boolean, .boolean } };
+
+    pub fn focus_selection_helix(_: *void, _: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const root = try ed.buf_root();
+        const primary = ed.get_primary();
+        const sel = normalized(primary.selection orelse return);
+        set_range(root, primary, if (primary.cursor.eql(sel.begin)) reversed(sel) else sel, ed.metrics);
+    }
+    pub const focus_selection_helix_meta: Meta = .{};
+
+    pub fn search_next_helix(_: *void, ctx: Ctx) Result {
+        try search_helix(ctx, .forward);
+    }
+    pub const search_next_helix_meta: Meta = .{ .description = "Select next search match" };
+
+    pub fn search_prev_helix(_: *void, ctx: Ctx) Result {
+        try search_helix(ctx, .backward);
+    }
+    pub const search_prev_helix_meta: Meta = .{ .description = "Select previous search match" };
 
     pub fn search_selection(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;

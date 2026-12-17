@@ -6,6 +6,11 @@
     "normal": {
         "on_match_failure": "ignore",
         "name": "NOR",
+        "mouse_click": "mouse_click_helix",
+        "mouse_double_click": "mouse_double_click_helix",
+        "mouse_triple_click": "mouse_triple_click_helix",
+        "mouse_drag": "mouse_drag_helix",
+        "focus_selection": "focus_selection_helix",
         "line_numbers": "relative",
         "cursor": "block",
         "press": [
@@ -93,7 +98,7 @@
             ["S", "split_selection"],
             ["X", "extend_to_line_bounds"],
             ["?", "rfind"],
-            ["N", "goto_prev_match"],
+            ["N", "search_prev_helix"],
             ["*", "search_selection"],
 
             ["~", "switch_case"],
@@ -201,7 +206,7 @@
             ["] space", "add_newline_below"],
 
             ["/", "find"],
-            ["n", "goto_next_match"],
+            ["n", "search_next_helix"],
 
             ["u", "undo"],
             ["U", "redo"],
@@ -274,6 +279,11 @@
     },
     "select": {
         "name": "SEL",
+        "mouse_click": "mouse_click_extend_helix",
+        "mouse_double_click": "mouse_double_click_helix",
+        "mouse_triple_click": "mouse_triple_click_helix",
+        "mouse_drag": "mouse_drag_helix",
+        "focus_selection": "focus_selection_helix",
         "line_numbers": "relative",
         "cursor": "block",
         "init_command": ["enable_selection"],
