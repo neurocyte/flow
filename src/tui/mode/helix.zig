@@ -1298,6 +1298,146 @@ fn shift_lines(ctx: command.Context, shift: Shift) command.Result {
     ed.clamp(ctx.now);
 }
 
+const Join = struct { row: usize, skip: usize, space: bool };
+
+const JoinSelect = enum { ranges, spaces };
+
+const Assoc = enum { before, after };
+
+fn skip_blanks(root: Buffer.Root, pos: Cursor, metrics: Buffer.Metrics) Cursor {
+    var at = pos;
+    while (char_at(root, at, metrics)) |char| {
+        if (!std.mem.eql(u8, char, " ") and !std.mem.eql(u8, char, "\t")) break;
+        at = next_boundary(root, at, metrics);
+    }
+    return at;
+}
+
+fn skip_prefix(root: Buffer.Root, pos: Cursor, prefix: []const u8, metrics: Buffer.Metrics) ?Cursor {
+    var at = pos;
+    var i: usize = 0;
+    while (i < prefix.len) {
+        const char = char_at(root, at, metrics) orelse return null;
+        if (!std.mem.startsWith(u8, prefix[i..], char)) return null;
+        i += char.len;
+        at = next_boundary(root, at, metrics);
+    }
+    return at;
+}
+
+fn collect_joins(ed: *Editor, root: Buffer.Root, comment: ?[]const u8) ![]Join {
+    var joins: std.ArrayList(Join) = .empty;
+    errdefer joins.deinit(ed.allocator);
+    const end_row = last_line(root, ed.metrics);
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const range = normalized(range_of(root, cursel, ed.metrics));
+        const first = range.begin.row;
+        var last = if (range.empty()) range.end.row else prev_boundary(root, range.end, ed.metrics).row;
+        if (first == last) last += 1;
+        last = @min(last, end_row);
+        if (last <= first) continue;
+        var in_comment = if (comment) |token|
+            skip_prefix(root, skip_blanks(root, .{ .row = first }, ed.metrics), token, ed.metrics) != null
+        else
+            false;
+        for (first..last) |row| {
+            var skip = skip_blanks(root, .{ .row = row + 1 }, ed.metrics);
+            if (comment) |token| if (skip_prefix(root, skip, token, ed.metrics)) |after| {
+                if (in_comment) skip = skip_blanks(root, after, ed.metrics) else in_comment = true;
+            };
+            const char = char_at(root, skip, ed.metrics);
+            const blank = char == null or std.mem.eql(u8, char.?, "\n");
+            try joins.append(ed.allocator, .{ .row = row, .skip = skip.to_pos(root, ed.metrics).col, .space = !blank });
+        }
+    };
+    std.mem.sort(Join, joins.items, {}, struct {
+        fn less(_: void, a: Join, b: Join) bool {
+            return a.row < b.row;
+        }
+    }.less);
+    var unique: usize = 0;
+    for (joins.items) |join| {
+        if (unique > 0 and joins.items[unique - 1].row == join.row) continue;
+        joins.items[unique] = join;
+        unique += 1;
+    }
+    joins.shrinkRetainingCapacity(unique);
+    return joins.toOwnedSlice(ed.allocator);
+}
+
+fn map_join(pos: *Cursor, join: Join, eol: usize, assoc: Assoc) void {
+    if (pos.row < join.row or (pos.row == join.row and pos.col < eol)) return;
+    const space: usize = if (join.space) 1 else 0;
+    if (pos.row == join.row) {
+        pos.col = eol;
+    } else if (pos.row == join.row + 1 and pos.col < join.skip) {
+        pos.* = .{ .row = join.row, .col = eol + if (assoc == .after) space else 0 };
+    } else if (pos.row == join.row + 1) {
+        pos.* = .{ .row = join.row, .col = eol + space + pos.col - join.skip };
+    } else {
+        pos.row -= 1;
+    }
+}
+
+fn edge_assoc(edge: Cursor, other: Cursor) Assoc {
+    return if (edge.right_of(other)) .before else .after;
+}
+
+fn join_lines(ctx: command.Context, select: JoinSelect) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    const comment = if (ed.file_type) |file_type| file_type.comment else null;
+    const joins = try collect_joins(ed, root, comment);
+    defer ed.allocator.free(joins);
+    if (joins.len == 0) return;
+    const ranges = try ed.allocator.alloc(?Selection, ed.cursels.items.len);
+    defer ed.allocator.free(ranges);
+    for (ed.cursels.items, ranges) |*cursel_, *range| {
+        range.* = null;
+        const cursel = &(cursel_.* orelse continue);
+        const sel = range_of(root, cursel, ed.metrics);
+        range.* = .{ .begin = sel.begin.to_pos(root, ed.metrics), .end = sel.end.to_pos(root, ed.metrics) };
+    }
+    const assocs = try ed.allocator.alloc([2]Assoc, ranges.len);
+    defer ed.allocator.free(assocs);
+    for (ranges, assocs) |range_, *assoc| if (range_) |range| {
+        assoc.* = .{ edge_assoc(range.begin, range.end), edge_assoc(range.end, range.begin) };
+    };
+    var spaces: std.ArrayList(Cursor) = .empty;
+    defer spaces.deinit(ed.allocator);
+    var i = joins.len;
+    while (i > 0) {
+        i -= 1;
+        const join = joins[i];
+        const line_end: Cursor = .{ .row = join.row, .col = try root.line_width(join.row, ed.metrics) };
+        const eol = line_end.to_pos(root, ed.metrics).col;
+        const next = (Cursor{ .row = join.row + 1, .col = join.skip }).from_pos(root, ed.metrics);
+        root = try root.delete_range(.{ .begin = line_end, .end = next }, b.allocator, null, ed.metrics);
+        if (join.space)
+            _, _, root = try root.insert_chars(join.row, line_end.col, " ", b.allocator, ed.metrics);
+        for (ranges, assocs) |*range_, assoc| if (range_.*) |*range| {
+            map_join(&range.begin, join, eol, assoc[0]);
+            map_join(&range.end, join, eol, assoc[1]);
+        };
+        for (spaces.items) |*space| map_join(space, join, eol, .after);
+        if (join.space) try spaces.append(ed.allocator, .{ .row = join.row, .col = eol });
+    }
+    if (select == .spaces and spaces.items.len > 0) {
+        ed.cursels.clearRetainingCapacity();
+        for (spaces.items) |space|
+            (try ed.cursels.addOne(ed.allocator)).* = .{ .cursor = space.from_pos(root, ed.metrics) };
+    } else {
+        for (ed.cursels.items, ranges) |*cursel_, range_| if (cursel_.*) |*cursel| if (range_) |range| {
+            set_range(root, cursel, .{ .begin = range.begin.from_pos(root, ed.metrics), .end = range.end.from_pos(root, ed.metrics) }, ed.metrics);
+        };
+    }
+    try ed.update_buf(root, ctx.now);
+    merge_ranges(ed);
+    ed.clamp(ctx.now);
+}
+
 const Yank = enum { yank, no_yank };
 
 fn delete_ranges(ctx: command.Context, yank: Yank) command.Result {
@@ -2286,6 +2426,16 @@ const cmds_ = struct {
         try shift_lines(ctx, .unindent);
     }
     pub const unindent_helix_meta: Meta = .{ .description = "Unindent selection", .arguments = &.{.integer} };
+
+    pub fn join_selections(_: *void, ctx: Ctx) Result {
+        try join_lines(ctx, .ranges);
+    }
+    pub const join_selections_meta: Meta = .{ .description = "Join lines inside selection" };
+
+    pub fn join_selections_space(_: *void, ctx: Ctx) Result {
+        try join_lines(ctx, .spaces);
+    }
+    pub const join_selections_space_meta: Meta = .{ .description = "Join lines inside selection and select the inserted spaces" };
 
     pub fn switch_case_helix(_: *void, ctx: Ctx) Result {
         try change_case(ctx, Buffer.unicode.toggle_case);
