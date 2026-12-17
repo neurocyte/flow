@@ -1438,6 +1438,80 @@ fn join_lines(ctx: command.Context, select: JoinSelect) command.Result {
     ed.clamp(ctx.now);
 }
 
+fn map_edit(pos: *Cursor, row: usize, at: usize, removed: usize, inserted: usize, assoc: Assoc) void {
+    if (pos.row != row or pos.col < at) return;
+    if (removed == 0) {
+        if (pos.col > at or assoc == .after) pos.col += inserted;
+    } else if (pos.col < at + removed) {
+        pos.col = at;
+    } else {
+        pos.col = pos.col - removed + inserted;
+    }
+}
+
+fn toggle_line_comments(ctx: command.Context) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    const token = (if (ed.file_type) |file_type| file_type.comment else null) orelse "#";
+    const rows = try shifted_rows(ed, root);
+    defer ed.allocator.free(rows);
+    var commented = true;
+    var min: usize = std.math.maxInt(usize);
+    var margin: usize = 1;
+    for (rows) |row| {
+        const space = leading_space(root, row, null, ed.tab_width, ed.metrics);
+        if (space.blank) continue;
+        min = @min(min, space.chars);
+        const after = skip_prefix(root, space.end, token, ed.metrics) orelse {
+            commented = false;
+            continue;
+        };
+        const next = char_at(root, after, ed.metrics);
+        if (next == null or !std.mem.eql(u8, next.?, " ")) margin = 0;
+    }
+    const ranges = try ed.allocator.alloc(?Selection, ed.cursels.items.len);
+    defer ed.allocator.free(ranges);
+    const assocs = try ed.allocator.alloc([2]Assoc, ranges.len);
+    defer ed.allocator.free(assocs);
+    for (ed.cursels.items, ranges, assocs) |*cursel_, *range, *assoc| {
+        range.* = null;
+        const cursel = &(cursel_.* orelse continue);
+        const sel = range_of(root, cursel, ed.metrics);
+        const begin = sel.begin.to_pos(root, ed.metrics);
+        const end = sel.end.to_pos(root, ed.metrics);
+        range.* = .{ .begin = begin, .end = end };
+        assoc.* = .{ edge_assoc(begin, end), edge_assoc(end, begin) };
+    }
+    const comment = try std.fmt.allocPrint(ed.allocator, "{s} ", .{token});
+    defer ed.allocator.free(comment);
+    for (rows) |row| {
+        const space = leading_space(root, row, null, ed.tab_width, ed.metrics);
+        if (space.blank) continue;
+        const at = if (commented) space.chars else min;
+        const removed = if (commented) token.len + margin else 0;
+        const inserted = if (commented) 0 else comment.len;
+        const pos = (Cursor{ .row = row, .col = at }).from_pos(root, ed.metrics);
+        if (commented) {
+            const end = (Cursor{ .row = row, .col = at + removed }).from_pos(root, ed.metrics);
+            root = try root.delete_range(.{ .begin = pos, .end = end }, b.allocator, null, ed.metrics);
+        } else {
+            _, _, root = try root.insert_chars(row, pos.col, comment, b.allocator, ed.metrics);
+        }
+        for (ranges, assocs) |*range_, assoc| if (range_.*) |*range| {
+            map_edit(&range.begin, row, at, removed, inserted, assoc[0]);
+            map_edit(&range.end, row, at, removed, inserted, assoc[1]);
+        };
+    }
+    for (ed.cursels.items, ranges) |*cursel_, range_| if (cursel_.*) |*cursel| if (range_) |range| {
+        set_range(root, cursel, .{ .begin = range.begin.from_pos(root, ed.metrics), .end = range.end.from_pos(root, ed.metrics) }, ed.metrics);
+    };
+    try ed.update_buf(root, ctx.now);
+    merge_ranges(ed);
+    ed.clamp(ctx.now);
+}
+
 const Yank = enum { yank, no_yank };
 
 fn delete_ranges(ctx: command.Context, yank: Yank) command.Result {
@@ -2436,6 +2510,11 @@ const cmds_ = struct {
         try join_lines(ctx, .spaces);
     }
     pub const join_selections_space_meta: Meta = .{ .description = "Join lines inside selection and select the inserted spaces" };
+
+    pub fn toggle_comments_helix(_: *void, ctx: Ctx) Result {
+        try toggle_line_comments(ctx);
+    }
+    pub const toggle_comments_helix_meta: Meta = .{ .description = "Toggle line comments" };
 
     pub fn switch_case_helix(_: *void, ctx: Ctx) Result {
         try change_case(ctx, Buffer.unicode.toggle_case);

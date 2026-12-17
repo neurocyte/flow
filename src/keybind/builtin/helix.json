@@ -22,7 +22,7 @@
             ["z c", "scroll_view_center"],
             ["z z", "scroll_view_center"],
             ["z b", "scroll_view_bottom"],
-            ["ctrl+c", "toggle_comment"],
+            ["ctrl+c", "toggle_comments_helix"],
             ["ctrl+i", "jump_forward"],
             ["ctrl+o", "jump_back"],
             ["ctrl+s", "save_selection"],
@@ -251,7 +251,7 @@
             ["space k", "hover"],
             ["space r", "rename_symbol"],
             ["space h", "select_references_to_symbol_under_cursor"],
-            ["space c", "toggle_comment"],
+            ["space c", "toggle_comments_helix"],
 
             ["0", "add_integer_argument_digit", 0],
             ["1", "add_integer_argument_digit", 1],
@@ -342,7 +342,7 @@
             ["z z", "scroll_view_center"],
             ["z b", "scroll_view_bottom"],
 
-            ["ctrl+c", "toggle_comment"],
+            ["ctrl+c", ["toggle_comments_helix"], ["enter_mode", "normal"]],
 
             ["ctrl+i", "jump_forward"],
             ["ctrl+o", "jump_back"],
@@ -576,7 +576,7 @@
             ["space k", "hover"],
             ["space r", "rename_symbol"],
             ["space h", "select_references_to_symbol_under_cursor"],
-            ["space c", "toggle_comment"],
+            ["space c", ["toggle_comments_helix"], ["enter_mode", "normal"]],
 
             ["0", "add_integer_argument_digit", 0],
             ["1", "add_integer_argument_digit", 1],
