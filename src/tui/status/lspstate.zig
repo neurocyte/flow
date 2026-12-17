@@ -109,7 +109,8 @@ fn symbol(status: LspStatus) []const u8 {
 
 fn spinner_frame() []const u8 {
     const ms: u64 = @intCast(@max(0, root.get_now().toMilliseconds()));
-    return spinner[(ms / spinner_frame_ms) % spinner.len];
+    const frame: usize = @intCast((ms / spinner_frame_ms) % spinner.len);
+    return spinner[frame];
 }
 
 fn format(self: *Self, buf: []u8) []const u8 {
