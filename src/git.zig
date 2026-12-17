@@ -509,6 +509,7 @@ var git_path: ?struct {
 const allocator = std.heap.c_allocator;
 
 fn get_git() ?[]const u8 {
+    if (tp.env.get().is("no-git")) return null;
     if (git_path) |p| return p.path;
     const path = bin_path.find_binary_in_path(allocator, module_name) catch null;
     git_path = .{ .path = path };

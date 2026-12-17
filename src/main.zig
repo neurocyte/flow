@@ -107,6 +107,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
             .cbor = "Output in CBOR from script responses",
             .gui = "Open a GUI window",
             .no_syntax = "Disable syntax highlighting",
+            .no_git = "Disable git support",
             .syntax_report_timing = "Report syntax highlighting time",
             .exec = "Execute commands",
             .run_command = "Run remaining command line as a command in a terminal",
@@ -181,6 +182,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
         cbor: bool,
         gui: bool,
         no_syntax: bool,
+        no_git: bool,
         syntax_report_timing: bool,
         exec: ?[]const u8,
         exec_file: ?[]const u8,
@@ -441,6 +443,7 @@ pub fn main(init: std.process.Init) anyerror!u8 {
     env.set("log-input", args.log_input);
     env.set("no-sleep", args.no_sleep);
     env.set("no-syntax", args.no_syntax);
+    env.set("no-git", args.no_git);
     env.set("syntax-report-timing", args.syntax_report_timing);
     env.set("dump-stack-trace", args.debug_dump_on_error);
     if (args.frame_rate) |s| env.num_set("frame-rate", @intCast(s));
