@@ -269,6 +269,8 @@ fn search_helix(ctx: command.Context, direction: Direction) command.Result {
     const mv = tui.mainview() orelse return;
     const ed = mv.get_active_editor() orelse return;
     const root = try ed.buf_root();
+    const saved = try ed.allocator.dupe(?CurSel, ed.cursels.items);
+    defer ed.allocator.free(saved);
     const primary = ed.get_primary();
     const sel = range_of(root, primary, ed.metrics);
     switch (direction) {
@@ -282,7 +284,11 @@ fn search_helix(ctx: command.Context, direction: Direction) command.Result {
         },
     }
     const found = ed.get_primary();
-    const match = normalized(found.selection orelse return);
+    const match = normalized(found.selection orelse {
+        ed.cursels.clearRetainingCapacity();
+        try ed.cursels.appendSlice(ed.allocator, saved);
+        return;
+    });
     set_range(root, found, if (is_forward(sel)) match else reversed(match), ed.metrics);
 }
 
