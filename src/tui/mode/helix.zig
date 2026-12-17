@@ -163,8 +163,62 @@ fn char_motion(ctx: command.Context, motion: Editor.cursor_operator_const, movem
         place(root, cursel, put_cursor(root, sel, pos, movement, ed.metrics), movement, ed.metrics);
         cursel.cursor.target = pos.target;
     };
-    ed.collapse_cursors();
+    merge_ranges(ed);
     ed.clamp(ctx.now);
+}
+
+fn overlaps(a: Selection, b: Selection) bool {
+    const a_ = normalized(a);
+    const b_ = normalized(b);
+    return a_.begin.eql(b_.begin) or (a_.end.right_of(b_.begin) and b_.end.right_of(a_.begin));
+}
+
+fn merge(a: Selection, b: Selection) Selection {
+    if (!is_forward(a) and !is_forward(b) and !a.empty() and !b.empty()) return .{
+        .begin = if (a.begin.right_of(b.begin)) a.begin else b.begin,
+        .end = if (a.end.right_of(b.end)) b.end else a.end,
+    };
+    const a_ = normalized(a);
+    const b_ = normalized(b);
+    return .{
+        .begin = if (a_.begin.right_of(b_.begin)) b_.begin else a_.begin,
+        .end = if (a_.end.right_of(b_.end)) a_.end else b_.end,
+    };
+}
+
+fn merge_ranges(ed: *Editor) void {
+    const root = ed.buf_root() catch return;
+    const Item = struct { cursel: CurSel, range: Selection, primary: bool };
+    var items: std.ArrayList(Item) = .empty;
+    defer items.deinit(ed.allocator);
+    const primary = ed.get_primary();
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        items.append(ed.allocator, .{ .cursel = cursel.*, .range = range_of(root, cursel, ed.metrics), .primary = cursel == primary }) catch return;
+    };
+    if (items.items.len < 2) return;
+    std.mem.sort(Item, items.items, {}, struct {
+        fn less(_: void, a: Item, b: Item) bool {
+            return normalized(b.range).begin.right_of(normalized(a.range).begin);
+        }
+    }.less);
+    var last: usize = 0;
+    for (items.items[1..]) |item| {
+        const into = &items.items[last];
+        if (!overlaps(into.range, item.range)) {
+            last += 1;
+            items.items[last] = item;
+            continue;
+        }
+        into.range = merge(into.range, item.range);
+        into.primary = into.primary or item.primary;
+        if (has_range(&into.cursel) or has_range(&item.cursel))
+            set_range(root, &into.cursel, into.range, ed.metrics);
+    }
+    if (last + 1 == items.items.len) return;
+    ed.cursels.clearRetainingCapacity();
+    for ([_]bool{ false, true }) |is_primary| for (items.items[0 .. last + 1]) |item| if (item.primary == is_primary) {
+        ed.cursels.appendAssumeCapacity(item.cursel);
+    };
 }
 
 const SelectionMotion = *const fn (root: Buffer.Root, sel: Selection, metrics: Buffer.Metrics) error{Stop}!Selection;
@@ -183,7 +237,7 @@ fn range_motion(ctx: command.Context, motion: SelectionMotion, movement: Movemen
             .extend => put_cursor(root, sel, cursor_char(root, moved, ed.metrics), .extend, ed.metrics),
         }, ed.metrics);
     };
-    ed.collapse_cursors();
+    merge_ranges(ed);
     ed.clamp(ctx.now);
 }
 
@@ -193,7 +247,7 @@ fn object_selection(ctx: command.Context, object: SelectionMotion) command.Resul
     const root = try ed.buf_root();
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
         set_range(root, cursel, try object(root, range_of(root, cursel, ed.metrics), ed.metrics), ed.metrics);
-    ed.collapse_cursors();
+    merge_ranges(ed);
     ed.clamp(ctx.now);
 }
 
@@ -445,7 +499,7 @@ fn word_motion(ctx: command.Context, target: WordTarget, movement: Movement) com
             else => word,
         }, ed.metrics);
     };
-    ed.collapse_cursors();
+    merge_ranges(ed);
     ed.clamp(ctx.now);
 }
 
@@ -485,7 +539,7 @@ fn find_char(ctx: command.Context, direction: Direction, kind: FindKind, movemen
         const from = if (movement == .extend) sel else collapse(root, sel, ed.metrics);
         set_range(root, cursel, put_cursor(root, from, pos, .extend, ed.metrics), ed.metrics);
     };
-    ed.collapse_cursors();
+    merge_ranges(ed);
     ed.clamp(ctx.now);
 }
 
@@ -519,7 +573,7 @@ fn vertical_motion(ctx: command.Context, direction: Direction, movement: Movemen
         place(root, cursel, put_cursor(root, sel, pos, movement, ed.metrics), movement, ed.metrics);
         cursel.cursor.target = pos.target;
     };
-    ed.collapse_cursors();
+    merge_ranges(ed);
     ed.clamp(ctx.now);
 }
 
@@ -534,7 +588,7 @@ fn line_motion(ctx: command.Context, target: LineTarget, movement: Movement) com
         const pos = target(root, cursor_char(root, sel, ed.metrics).row, ed.metrics) orelse continue;
         place(root, cursel, put_cursor(root, sel, pos, movement, ed.metrics), movement, ed.metrics);
     };
-    ed.collapse_cursors();
+    merge_ranges(ed);
     ed.clamp(ctx.now);
 }
 
@@ -592,7 +646,7 @@ fn goto_motion(ctx: command.Context, target: FileTarget, movement: Movement) com
     try ed.send_editor_jump_source();
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
         set_range(root, cursel, put_cursor(root, range_of(root, cursel, ed.metrics), pos, movement, ed.metrics), ed.metrics);
-    ed.collapse_cursors();
+    merge_ranges(ed);
     ed.clamp(ctx.now);
     try ed.send_editor_jump_destination();
 }
@@ -617,7 +671,7 @@ fn page_motion(ctx: command.Context, page: Page, movement: Movement) command.Res
         place(root, cursel, put_cursor(root, sel, pos, movement, ed.metrics), movement, ed.metrics);
         cursel.cursor.target = pos.target;
     };
-    ed.collapse_cursors();
+    merge_ranges(ed);
     if (screen) |cursor|
         ed.update_scroll_dest_abs(ed.get_primary().cursor.row -| cursor.row, ctx.now)
     else
@@ -681,7 +735,7 @@ fn paragraph_motion(ctx: command.Context, motion: ParagraphMotion, movement: Mov
     const repeat = repeat_of(ctx);
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
         set_range(root, cursel, motion(root, range_of(root, cursel, ed.metrics), repeat, movement, ed.metrics), ed.metrics);
-    ed.collapse_cursors();
+    merge_ranges(ed);
     ed.clamp(ctx.now);
 }
 
@@ -781,7 +835,7 @@ fn copy_selection_on_line(ctx: command.Context, direction: Direction) command.Re
     try cursels.appendSlice(ed.allocator, primary_copies.items);
     ed.cursels.clearRetainingCapacity();
     for (cursels.items) |cursel| (try ed.cursels.addOne(ed.allocator)).* = cursel;
-    ed.collapse_cursors();
+    merge_ranges(ed);
     ed.clamp(ctx.now);
 }
 
@@ -810,7 +864,7 @@ fn extend_search(ctx: command.Context, direction: Direction) command.Result {
         (try ed.cursels.addOne(ed.allocator)).* = kept;
     };
     (try ed.cursels.addOne(ed.allocator)).* = found;
-    ed.collapse_cursors();
+    merge_ranges(ed);
     ed.clamp(ctx.now);
 }
 
@@ -893,19 +947,33 @@ const DeleteRegion = *const fn (root: Buffer.Root, at: Cursor, metrics: Buffer.M
 fn delete_at_heads(ed: *Editor, region: DeleteRegion, direction: Direction, now: std.Io.Timestamp) command.Result {
     const b = try ed.buf_for_update();
     var root = b.root;
+    var insert_newline = false;
     for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
         const range: ?Selection = if (has_range(cursel)) cursel.selection.? else null;
         const at = if (range) |sel| cursor_char(root, sel, ed.metrics) else cursel.cursor;
         const deleted = normalized(region(root, at, ed.metrics));
         if (deleted.empty()) continue;
         var mapped = range orelse Selection.from_cursor(&at);
-        if (direction == .forward and is_forward(mapped)) mapped.end = next_boundary(root, mapped.end, ed.metrics);
+        if (direction == .forward and is_forward(mapped)) {
+            if (range != null and deleted.end.eql(buffer_end(root, ed.metrics))) insert_newline = true;
+            mapped.end = next_boundary(root, mapped.end, ed.metrics);
+        }
         cursel.selection = deleted;
         const before = root;
         root = try ed.delete_selection(root, cursel, b.allocator);
         if (range != null and mapped.nudge_delete(.delete(deleted, before, root, ed.metrics)))
             set_range(root, cursel, mapped, ed.metrics);
     };
+    if (insert_newline) {
+        const end = buffer_end(root, ed.metrics);
+        _, _, root = try root.insert_chars(end.row, end.col, "\n", b.allocator, ed.metrics);
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| if (has_range(cursel)) {
+            var sel = cursel.selection.?;
+            if (!is_forward(sel) or !sel.end.eql(end)) continue;
+            sel.end = buffer_end(root, ed.metrics);
+            set_range(root, cursel, sel, ed.metrics);
+        };
+    }
     try ed.update_buf(root, now);
     ed.clamp(now);
 }
@@ -1439,7 +1507,7 @@ const cmds_ = struct {
         const repeat = repeat_of(ctx);
         for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
             set_range(root, cursel, extend_line_below_range(root, range_of(root, cursel, ed.metrics), repeat, ed.metrics), ed.metrics);
-        ed.collapse_cursors();
+        merge_ranges(ed);
         ed.clamp(ctx.now);
     }
     pub const extend_line_below_meta: Meta = .{ .arguments = &.{.integer}, .description = "Select current line, if already selected, extend to next line" };
@@ -1570,7 +1638,7 @@ const cmds_ = struct {
         const root = try ed.buf_root();
         for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
             set_range(root, cursel, from_insert(root, range_of(root, cursel, ed.metrics), entry, ed.metrics), ed.metrics);
-        ed.collapse_cursors();
+        merge_ranges(ed);
         ed.clamp(ctx.now);
     }
     pub const normal_mode_meta: Meta = .{ .description = "Leave insert mode" };
