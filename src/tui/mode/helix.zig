@@ -682,10 +682,15 @@ const cmds_ = struct {
         const clipboard = tui.clipboard();
         clipboard.start_group();
 
-        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| if (cursel.selection) |sel|
+        var count: usize = 0;
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            const sel = normalized(range_of(root, cursel, ed.metrics));
+            if (sel.empty()) continue;
             clipboard.add_chunk(try Editor.copy_selection(root, sel, clipboard.allocator, ed.metrics));
+            count += 1;
+        };
 
-        ed.logger.print("copy: {d} selections", .{ed.cursels.items.len});
+        ed.logger.print("copy: {d} selections", .{count});
     }
     pub const copy_helix_meta: Meta = .{ .description = "Copy selection to clipboard (helix)" };
 
@@ -1361,10 +1366,10 @@ fn insert_before(editor: *Editor, root: Buffer.Root, cursel: *CurSel, text: []co
         sel.normalize();
         cursor.move_to(root, sel.begin.row, sel.begin.col, editor.metrics) catch {};
 
-        if (text[text.len - 1] == '\n') {
+        if (std.mem.endsWith(u8, text, "\n")) {
             cursor.move_begin();
         }
-    } else if (text[text.len - 1] == '\n') {
+    } else if (std.mem.endsWith(u8, text, "\n")) {
         cursor.move_begin();
     }
 
@@ -1404,7 +1409,7 @@ fn insert_after(editor: *Editor, root: Buffer.Root, cursel: *CurSel, text: []con
     var root_: Buffer.Root = root;
     const cursor = &cursel.cursor;
     check_selection(cursel, root, editor.metrics);
-    if (text[text.len - 1] == '\n') {
+    if (std.mem.endsWith(u8, text, "\n")) {
         move_cursor_carriage_return(root, cursel.*, cursor, editor.metrics) catch {};
     } else {
         if (cursel.selection) |sel_| {
