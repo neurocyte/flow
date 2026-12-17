@@ -1061,6 +1061,88 @@ fn yank_ranges(ed: *Editor, root: Buffer.Root) !usize {
     return count;
 }
 
+fn yank_values(ed: *Editor) ?[]const tui.Clipboard.Entry {
+    const values = tui.clipboard().get_group(0);
+    if (values.len > 0) return values;
+    ed.logger.print("paste: nothing to paste", .{});
+    return null;
+}
+
+fn repeated(allocator: Allocator, text: []const u8, count: usize) ![]u8 {
+    const out = try allocator.alloc(u8, text.len * count);
+    for (0..count) |i| @memcpy(out[i * text.len ..][0..text.len], text);
+    return out;
+}
+
+fn insert_range(ed: *Editor, root: Buffer.Root, cursel: *CurSel, pos: Cursor, text: []const u8, direction_of: Selection, allocator: Allocator) !Buffer.Root {
+    var end = pos;
+    end.row, end.col, const root_ = try root.insert_chars(pos.row, pos.col, text, allocator, ed.metrics);
+    ed.nudge_insert(.insert(.{ .begin = pos, .end = end }, root, root_, ed.metrics), cursel, text.len);
+    const range: Selection = .{ .begin = pos, .end = end };
+    set_range(root_, cursel, if (is_forward(direction_of) or direction_of.empty()) range else reversed(range), ed.metrics);
+    return root_;
+}
+
+const Paste = enum { before, after };
+
+fn paste_pos(root: Buffer.Root, sel: Selection, paste: Paste, linewise: bool, metrics: Buffer.Metrics) Cursor {
+    const range = normalized(sel);
+    if (!linewise) return if (paste == .before) range.begin else range.end;
+    if (paste == .before) return .{ .row = range.begin.row };
+    const last_row = if (range.empty()) range.end.row else prev_boundary(root, range.end, metrics).row;
+    return if (last_row + 1 < root.lines()) .{ .row = last_row + 1 } else buffer_end(root, metrics);
+}
+
+fn paste_ranges(ctx: command.Context, paste: Paste) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const values = yank_values(ed) orelse return;
+    const count = repeat_of(ctx);
+    const linewise = for (values) |value| {
+        if (std.mem.endsWith(u8, value.text, "\n")) break true;
+    } else false;
+    const cursels = try sorted_cursels(ed, try ed.buf_root());
+    defer ed.allocator.free(cursels);
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    for (cursels, 0..) |cursel, i| {
+        const value = values[@min(i, values.len - 1)].text;
+        if (value.len == 0) continue;
+        const text = try repeated(ed.allocator, value, count);
+        defer ed.allocator.free(text);
+        const sel = range_of(root, cursel, ed.metrics);
+        root = try insert_range(ed, root, cursel, paste_pos(root, sel, paste, linewise, ed.metrics), text, sel, b.allocator);
+    }
+    try ed.update_buf(root, ctx.now);
+    merge_ranges(ed);
+    ed.clamp(ctx.now);
+}
+
+fn replace_with_values(ctx: command.Context) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const values = yank_values(ed) orelse return;
+    const count = repeat_of(ctx);
+    const cursels = try sorted_cursels(ed, try ed.buf_root());
+    defer ed.allocator.free(cursels);
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    var i: usize = 0;
+    for (cursels) |cursel| {
+        const sel = range_of(root, cursel, ed.metrics);
+        if (sel.empty()) continue;
+        const text = try repeated(ed.allocator, values[@min(i, values.len - 1)].text, count);
+        defer ed.allocator.free(text);
+        i += 1;
+        cursel.selection = normalized(sel);
+        root = try ed.delete_selection(root, cursel, b.allocator);
+        if (text.len > 0) root = try insert_range(ed, root, cursel, cursel.cursor, text, sel, b.allocator);
+    }
+    try ed.update_buf(root, ctx.now);
+    merge_ranges(ed);
+    ed.clamp(ctx.now);
+}
+
 const Yank = enum { yank, no_yank };
 
 fn delete_ranges(ctx: command.Context, yank: Yank) command.Result {
@@ -1878,27 +1960,27 @@ const cmds_ = struct {
     }
     pub const select_textobject_around_meta: Meta = .{ .description = "select around object helix" };
 
-    pub fn copy_helix(_: *void, _: Ctx) Result {
+    pub fn yank(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
-        ed.logger.print("copy: {d} selections", .{try yank_ranges(ed, try ed.buf_root())});
+        ed.logger.print("yanked {d} selections", .{try yank_ranges(ed, try ed.buf_root())});
     }
-    pub const copy_helix_meta: Meta = .{ .description = "Copy selection to clipboard (helix)" };
+    pub const yank_meta: Meta = .{ .description = "Yank selection" };
 
     pub fn paste_after(_: *void, ctx: Ctx) Result {
-        try paste_helix(ctx, insert_after);
+        try paste_ranges(ctx, .after);
     }
-    pub const paste_after_meta: Meta = .{ .description = "Paste from clipboard after selection" };
+    pub const paste_after_meta: Meta = .{ .description = "Paste after selection", .arguments = &.{.integer} };
 
-    pub fn replace_selections_with_clipboard(_: *void, ctx: Ctx) Result {
-        try paste_helix(ctx, insert_replace_selection);
+    pub fn paste_before(_: *void, ctx: Ctx) Result {
+        try paste_ranges(ctx, .before);
     }
-    pub const replace_selections_with_clipboard_meta: Meta = .{ .description = "Replace selection from clipboard" };
+    pub const paste_before_meta: Meta = .{ .description = "Paste before selection", .arguments = &.{.integer} };
 
-    pub fn paste_clipboard_before(_: *void, ctx: Ctx) Result {
-        try paste_helix(ctx, insert_before);
+    pub fn replace_with_yanked(_: *void, ctx: Ctx) Result {
+        try replace_with_values(ctx);
     }
-    pub const paste_clipboard_before_meta: Meta = .{ .description = "Paste from clipboard before selection" };
+    pub const replace_with_yanked_meta: Meta = .{ .description = "Replace selection with yanked text", .arguments = &.{.integer} };
 
     pub fn replace_with_character_helix(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
@@ -2342,33 +2424,6 @@ fn add_cursors_to_cursel_line_ends_helix(ed: *Editor, root: Buffer.Root, cursel:
     }
 }
 
-fn insert_before(editor: *Editor, root: Buffer.Root, cursel: *CurSel, text: []const u8, allocator: Allocator) !Buffer.Root {
-    var root_: Buffer.Root = root;
-    const cursor: *Cursor = &cursel.cursor;
-
-    check_selection(cursel, root, editor.metrics);
-    if (cursel.selection) |sel_| {
-        var sel = sel_;
-        sel.normalize();
-        cursor.move_to(root, sel.begin.row, sel.begin.col, editor.metrics) catch {};
-
-        if (std.mem.endsWith(u8, text, "\n")) {
-            cursor.move_begin();
-        }
-    } else if (std.mem.endsWith(u8, text, "\n")) {
-        cursor.move_begin();
-    }
-
-    cursel.disable_selection();
-    const begin = cursel.cursor;
-    const before = root_;
-    cursor.row, cursor.col, root_ = try root_.insert_chars(cursor.row, cursor.col, text, allocator, editor.metrics);
-    cursor.target = cursor.col;
-    cursel.selection = Selection{ .begin = begin, .end = cursor.* };
-    editor.nudge_insert(.insert(.{ .begin = begin, .end = cursor.* }, before, root_, editor.metrics), cursel, text.len);
-    return root_;
-}
-
 fn insert_replace_selection(editor: *Editor, root: Buffer.Root, cursel: *CurSel, text: []const u8, allocator: Allocator) !Buffer.Root {
     // replaces the selection, if no selection, replaces the current
     // character and sets the selection to the replacement text
@@ -2382,32 +2437,6 @@ fn insert_replace_selection(editor: *Editor, root: Buffer.Root, cursel: *CurSel,
     root_ = editor.delete_selection(root, cursel, allocator) catch root;
 
     const cursor = &cursel.cursor;
-    const begin = cursel.cursor;
-    const before = root_;
-    cursor.row, cursor.col, root_ = try root_.insert_chars(cursor.row, cursor.col, text, allocator, editor.metrics);
-    cursor.target = cursor.col;
-    cursel.selection = Selection{ .begin = begin, .end = cursor.* };
-    editor.nudge_insert(.insert(.{ .begin = begin, .end = cursor.* }, before, root_, editor.metrics), cursel, text.len);
-    return root_;
-}
-
-fn insert_after(editor: *Editor, root: Buffer.Root, cursel: *CurSel, text: []const u8, allocator: Allocator) !Buffer.Root {
-    var root_: Buffer.Root = root;
-    const cursor = &cursel.cursor;
-    check_selection(cursel, root, editor.metrics);
-    if (std.mem.endsWith(u8, text, "\n")) {
-        move_cursor_carriage_return(root, cursel.*, cursor, editor.metrics) catch {};
-    } else {
-        if (cursel.selection) |sel_| {
-            var sel = sel_;
-            sel.normalize();
-            cursor.move_to(root, sel.end.row, sel.end.col, editor.metrics) catch {};
-        } else {
-            cursor.move_right(root_, editor.metrics) catch {};
-        }
-    }
-
-    cursel.disable_selection();
     const begin = cursel.cursor;
     const before = root_;
     cursor.row, cursor.col, root_ = try root_.insert_chars(cursor.row, cursor.col, text, allocator, editor.metrics);
@@ -2475,68 +2504,6 @@ fn is_long_word_boundary_right(root: Buffer.Root, cursor: *const Cursor, metrics
     return curr_is_non_word != next_is_non_word;
 }
 
-const pasting_function = @TypeOf(insert_before);
-
-fn paste_helix(ctx: command.Context, do_paste: pasting_function) command.Result {
-    const mv = tui.mainview() orelse return;
-    const ed = mv.get_active_editor() orelse return;
-    var text_: []const u8 = undefined;
-
-    const clipboard = tui.clipboard();
-    const clipboard_entries: []const tui.Clipboard.Entry = if (ctx.args.buf.len > 0 and try ctx.args.match(.{tp.extract(&text_)}))
-        &[_]tui.Clipboard.Entry{.{ .text = text_ }}
-    else
-        clipboard.get_group(0);
-
-    if (clipboard_entries.len == 0) {
-        ed.logger.print("paste: nothing to paste", .{});
-        return;
-    }
-
-    const b = try ed.buf_for_update();
-    var root = b.root;
-
-    // Chunks from clipboard are paired to selections
-    // If more selections than chunks in the clipboard, the exceding selections
-    // use the last chunk in the clipboard
-
-    var bytes: usize = 0;
-    for (ed.cursels.items, 0..) |*cursel_, idx| if (cursel_.*) |*cursel| {
-        if (idx < clipboard_entries.len) {
-            root = try do_paste(ed, root, cursel, clipboard_entries[idx].text, b.allocator);
-            bytes += clipboard_entries[idx].text.len;
-        } else {
-            bytes += clipboard_entries[clipboard_entries.len - 1].text.len;
-            root = try do_paste(ed, root, cursel, clipboard_entries[clipboard_entries.len - 1].text, b.allocator);
-        }
-    };
-    ed.logger.print("paste: {d} bytes", .{bytes});
-
-    try ed.update_buf(root, ctx.now);
-    ed.clamp(ctx.now);
-    ed.need_render();
-}
-
-fn move_cursor_carriage_return(root: Buffer.Root, cursel: CurSel, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-    if (is_cursel_from_extend_line_below(cursel)) {
-        cursor.* = normalized(cursel.selection.?).end;
-        return;
-    }
-    if (!Editor.is_eol_right(root, cursor, metrics)) {
-        try Editor.move_cursor_end(root, cursor, metrics);
-    }
-    try Editor.move_cursor_right(root, cursor, metrics);
-}
-
-fn is_cursel_from_extend_line_below(cursel: CurSel) bool {
-    if (cursel.selection) |sel_| {
-        var sel = sel_;
-        sel.normalize();
-        return sel.end.row != sel.begin.row and sel.end.col == 0;
-    }
-    return false;
-}
-
 fn switch_to_lowercase_cursel(
     ed: *Editor,
     root: Buffer.Root,
@@ -2563,9 +2530,7 @@ fn switch_to_lowercase_cursel(
 const private = @This();
 // exports for unittests
 pub const test_internal = struct {
-    pub const insert_before = private.insert_before;
     pub const insert_replace_selection = private.insert_replace_selection;
-    pub const insert_after = private.insert_after;
     pub const surround_add = private.surround_add;
     pub const to_insert_before = private.to_insert_before;
     pub const Movement = private.Movement;

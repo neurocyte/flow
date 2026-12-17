@@ -106,8 +106,8 @@
             ["alt+`", "to_upper"],
 
             ["r", "replace"],
-            ["P", "paste_clipboard_before"],
-            ["R", "replace_selections_with_clipboard"],
+            ["P", "paste_before"],
+            ["R", "replace_with_yanked"],
             ["p", "paste_after"],
 
             [">", "indent"],
@@ -215,7 +215,7 @@
             ["u", "undo"],
             ["U", "redo"],
 
-            ["y", ["enable_selection"], ["copy_helix"], ["enter_mode", "normal"]],
+            ["y", "yank"],
             ["%", "select_all_helix"],
 
             ["q", "record_macro"],
@@ -235,7 +235,7 @@
             ["space S", "workspace_symbol_picker"],
             ["space D", "show_diagnostics"],
             ["space P", "system_paste"],
-            ["space R", "replace_selections_with_clipboard"],
+            ["space R", "replace_with_yanked"],
             ["space ?", "open_command_palette"],
             ["space f", "find_file"],
             ["space g", "show_vcs_status"],
@@ -431,9 +431,9 @@
             ["*", "search_selection"],
 
             ["r", "replace"],
-            ["P", "paste_clipboard_before"],
-            ["R", ["replace_selections_with_clipboard"], ["enter_mode", "normal"]],
-            ["p", "paste_after"],
+            ["P", ["paste_before"], ["enter_mode", "normal"]],
+            ["R", ["replace_with_yanked"], ["enter_mode", "normal"]],
+            ["p", ["paste_after"], ["enter_mode", "normal"]],
 
             [">", "indent"],
             ["<", "unindent"],
@@ -545,7 +545,7 @@
             ["u", "undo"],
             ["U", "redo"],
 
-            ["y", ["copy_helix"], ["enter_mode", "normal"]],
+            ["y", ["yank"], ["enter_mode", "normal"]],
 
             ["q", "record_macro"],
             ["Q", "replay_macro"],
@@ -560,7 +560,7 @@
             ["space S", "workspace_symbol_picker"],
             ["space D", "show_diagnostics"],
             ["space P", "system_paste"],
-            ["space R", "replace_selections_with_clipboard"],
+            ["space R", "replace_with_yanked"],
             ["space ?", "open_command_palette"],
 
             ["space f", "find_file"],
