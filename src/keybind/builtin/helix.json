@@ -43,8 +43,8 @@
             ["ctrl+w o", "close_other_splits"],
 
             ["alt+.", "repeat_last_motion"],
-            ["alt+d", "delete_backward"],
-            ["alt+c", "change_backward_helix"],
+            ["alt+d", "delete_selection_noyank"],
+            ["alt+c", ["enter_mode", "insert"], ["change_selection_noyank"]],
 
             ["alt+s", "split_selection_on_newline"],
             ["alt+-", "merge_selections"],
@@ -169,8 +169,8 @@
             ["a", ["enter_mode", "insert"], ["append_mode"]],
             ["o", ["enter_mode", "insert"], ["open_below"]],
 
-            ["d", "cut_forward_internal_inclusive"],
-            ["c", ["enable_selection"], ["enter_mode", "insert"], ["cut_forward_internal_inclusive"]],
+            ["d", "delete_selection"],
+            ["c", ["enter_mode", "insert"], ["change_selection"]],
 
             ["s", "select_regex"],
             [";", "collapse_selections"],
@@ -357,8 +357,8 @@
 
             ["alt+`", "switch_to_uppercase"],
 
-            ["alt+d", "delete_backward"],
-            ["alt+c", ["enter_mode", "insert"], ["delete_backward"]],
+            ["alt+d", ["delete_selection_noyank"], ["enter_mode", "normal"]],
+            ["alt+c", ["enter_mode", "insert"], ["change_selection_noyank"]],
 
             ["alt+s", "split_selection_on_newline"],
             ["alt+-", "merge_selections"],
@@ -497,8 +497,8 @@
             ["a", ["enter_mode", "insert"], ["append_mode"]],
             ["o", ["enter_mode", "insert"], ["open_below"]],
 
-            ["d", ["cut"], ["enter_mode", "normal"]],
-            ["c", ["enter_mode", "insert"], ["cut"]],
+            ["d", ["delete_selection"], ["enter_mode", "normal"]],
+            ["c", ["enter_mode", "insert"], ["change_selection"]],
 
             ["s", "select_regex"],
             [";", "collapse_selections"],

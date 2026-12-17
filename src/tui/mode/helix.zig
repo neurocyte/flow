@@ -1031,6 +1031,74 @@ fn open_line(ctx: command.Context, direction: Direction) command.Result {
     try command.executeName(if (direction == .forward) "smart_insert_line_after" else "smart_insert_line_before", ctx);
 }
 
+fn sorted_cursels(ed: *Editor, root: Buffer.Root) ![]*CurSel {
+    var list: std.ArrayList(*CurSel) = .empty;
+    errdefer list.deinit(ed.allocator);
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| try list.append(ed.allocator, cursel);
+    const Context = struct {
+        root: Buffer.Root,
+        metrics: Buffer.Metrics,
+        fn less(self: @This(), a: *CurSel, b: *CurSel) bool {
+            return normalized(range_of(self.root, b, self.metrics)).begin.right_of(normalized(range_of(self.root, a, self.metrics)).begin);
+        }
+    };
+    std.mem.sort(*CurSel, list.items, Context{ .root = root, .metrics = ed.metrics }, Context.less);
+    return list.toOwnedSlice(ed.allocator);
+}
+
+fn yank_ranges(ed: *Editor, root: Buffer.Root) !usize {
+    const cursels = try sorted_cursels(ed, root);
+    defer ed.allocator.free(cursels);
+    const clipboard = tui.clipboard();
+    clipboard.start_group();
+    var count: usize = 0;
+    for (cursels) |cursel| {
+        const sel = normalized(range_of(root, cursel, ed.metrics));
+        if (sel.empty()) continue;
+        clipboard.add_chunk(try Editor.copy_selection(root, sel, clipboard.allocator, ed.metrics));
+        count += 1;
+    }
+    return count;
+}
+
+const Yank = enum { yank, no_yank };
+
+fn delete_ranges(ctx: command.Context, yank: Yank) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    if (yank == .yank) _ = try yank_ranges(ed, try ed.buf_root());
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const sel = normalized(range_of(root, cursel, ed.metrics));
+        if (sel.empty()) continue;
+        cursel.selection = sel;
+        root = try ed.delete_selection(root, cursel, b.allocator);
+    };
+    try ed.update_buf(root, ctx.now);
+    merge_ranges(ed);
+    ed.clamp(ctx.now);
+}
+
+fn is_linewise(root: Buffer.Root, sel: Selection, metrics: Buffer.Metrics) bool {
+    const range = normalized(sel);
+    return range.begin.col == 0 and range.end.row > range.begin.row and
+        (range.end.col == 0 or range.end.eql(buffer_end(root, metrics)));
+}
+
+fn change_ranges(ctx: command.Context, yank: Yank) command.Result {
+    state().insert_entry = .insert;
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    const linewise = for (ed.cursels.items) |*cursel_| {
+        const cursel = &(cursel_.* orelse continue);
+        if (!is_linewise(root, range_of(root, cursel, ed.metrics), ed.metrics)) break false;
+    } else true;
+    try delete_ranges(ctx, yank);
+    if (linewise) try open_line(.empty_from(ctx), .backward);
+}
+
 const Commands = command.Collection(cmds_);
 const cmds_ = struct {
     pub const Target = void;
@@ -1729,16 +1797,25 @@ const cmds_ = struct {
     }
     pub const kill_to_line_end_meta: Meta = .{ .description = "Delete till end of line" };
 
-    pub fn cut_forward_internal_inclusive(_: *void, ctx: Ctx) Result {
-        const mv = tui.mainview() orelse return;
-        const ed = mv.get_active_editor() orelse return;
-        const b = try ed.buf_for_update();
-        tui.clipboard().start_group();
-        const root = try ed.cut_to(move_noop, b.root);
-        try ed.update_buf(root, ctx.now);
-        ed.clamp(ctx.now);
+    pub fn delete_selection(_: *void, ctx: Ctx) Result {
+        try delete_ranges(ctx, .yank);
     }
-    pub const cut_forward_internal_inclusive_meta: Meta = .{ .description = "Cut next character to internal clipboard (inclusive)" };
+    pub const delete_selection_meta: Meta = .{ .description = "Delete selection" };
+
+    pub fn delete_selection_noyank(_: *void, ctx: Ctx) Result {
+        try delete_ranges(ctx, .no_yank);
+    }
+    pub const delete_selection_noyank_meta: Meta = .{ .description = "Delete selection without yanking" };
+
+    pub fn change_selection(_: *void, ctx: Ctx) Result {
+        try change_ranges(ctx, .yank);
+    }
+    pub const change_selection_meta: Meta = .{ .description = "Change selection" };
+
+    pub fn change_selection_noyank(_: *void, ctx: Ctx) Result {
+        try change_ranges(ctx, .no_yank);
+    }
+    pub const change_selection_noyank_meta: Meta = .{ .description = "Change selection without yanking" };
 
     pub fn select_to_char_left_helix(_: *void, ctx: Ctx) Result {
         try find_char(ctx, .backward, .to, .move);
@@ -1804,20 +1881,7 @@ const cmds_ = struct {
     pub fn copy_helix(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
-        const root = ed.buf_root() catch return;
-
-        const clipboard = tui.clipboard();
-        clipboard.start_group();
-
-        var count: usize = 0;
-        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-            const sel = normalized(range_of(root, cursel, ed.metrics));
-            if (sel.empty()) continue;
-            clipboard.add_chunk(try Editor.copy_selection(root, sel, clipboard.allocator, ed.metrics));
-            count += 1;
-        };
-
-        ed.logger.print("copy: {d} selections", .{count});
+        ed.logger.print("copy: {d} selections", .{try yank_ranges(ed, try ed.buf_root())});
     }
     pub const copy_helix_meta: Meta = .{ .description = "Copy selection to clipboard (helix)" };
 
