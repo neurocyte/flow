@@ -16,6 +16,7 @@ const Selection = Buffer.Selection;
 
 const State = struct {
     commands: Commands = undefined,
+    insert_entry: InsertEntry = .insert,
 };
 
 fn state() *State {
@@ -29,10 +30,6 @@ pub fn init() !void {
 
 pub fn deinit() void {
     state().commands.deinit();
-}
-
-fn enable_selection_normal(cursel: *CurSel) *Selection {
-    return cursel.enable_selection();
 }
 
 fn enable_selection(cursel: *CurSel, root: Buffer.Root, metrics: Buffer.Metrics) *Selection {
@@ -59,7 +56,7 @@ fn check_selection(cursel: *CurSel, root: Buffer.Root, metrics: Buffer.Metrics) 
 //   is at the head.
 // range_of reads a range in helix form from any cursor, and set_range writes
 // one. Helix commands go through these two functions only.
-const Movement = enum { move, extend };
+const Movement = enum { move, extend, beam };
 
 const InsertEntry = enum { insert, append };
 
@@ -113,7 +110,7 @@ fn set_range(root: Buffer.Root, cursel: *CurSel, sel: Selection, metrics: Buffer
 }
 
 fn put_cursor(root: Buffer.Root, sel: Selection, pos: Cursor, movement: Movement, metrics: Buffer.Metrics) Selection {
-    if (movement == .move) return .from_cursor(&pos);
+    if (movement != .extend) return .from_cursor(&pos);
     const anchor = if (!sel.begin.right_of(sel.end) and sel.begin.right_of(pos))
         next_boundary(root, sel.begin, metrics)
     else if (sel.begin.right_of(sel.end) and !sel.begin.right_of(pos))
@@ -163,7 +160,7 @@ fn char_motion(ctx: command.Context, motion: Editor.cursor_operator_const, movem
         var pos = cursor_char(root, sel, ed.metrics);
         if (pos.eql(cursel.cursor)) pos.target = cursel.cursor.target;
         for (0..repeat) |_| motion(root, &pos, ed.metrics) catch break;
-        set_range(root, cursel, put_cursor(root, sel, pos, movement, ed.metrics), ed.metrics);
+        place(root, cursel, put_cursor(root, sel, pos, movement, ed.metrics), movement, ed.metrics);
         cursel.cursor.target = pos.target;
     };
     ed.collapse_cursors();
@@ -214,7 +211,7 @@ fn range_edit(ctx: command.Context, edit: SelectionEdit) command.Result {
     ed.clamp(ctx.now);
 }
 
-fn search_helix(ctx: command.Context, direction: enum { forward, backward }) command.Result {
+fn search_helix(ctx: command.Context, direction: Direction) command.Result {
     const mv = tui.mainview() orelse return;
     const ed = mv.get_active_editor() orelse return;
     const root = try ed.buf_root();
@@ -262,6 +259,708 @@ fn forward_range(_: Buffer.Root, sel: Selection, _: Buffer.Metrics) error{Stop}!
 
 fn collapse_range(root: Buffer.Root, sel: Selection, metrics: Buffer.Metrics) error{Stop}!Selection {
     return collapse(root, sel, metrics);
+}
+
+const Direction = enum { forward, backward };
+
+fn place(root: Buffer.Root, cursel: *CurSel, sel: Selection, movement: Movement, metrics: Buffer.Metrics) void {
+    if (movement != .beam) return set_range(root, cursel, sel, metrics);
+    cursel.selection = null;
+    cursel.cursor = sel.end;
+    cursel.cursor.target = cursel.cursor.col;
+}
+
+fn count_of(ctx: command.Context) ?usize {
+    var count: usize = 0;
+    return if (ctx.args.match(.{tp.extract(&count)}) catch false) count else null;
+}
+
+fn buffer_end(root: Buffer.Root, metrics: Buffer.Metrics) Cursor {
+    var pos: Cursor = .{};
+    pos.move_buffer_end(root, metrics);
+    return pos;
+}
+
+fn line_start_pos(root: Buffer.Root, row: usize, metrics: Buffer.Metrics) Cursor {
+    return if (row < root.lines()) .{ .row = row } else buffer_end(root, metrics);
+}
+
+fn char_at(root: Buffer.Root, pos: Cursor, metrics: Buffer.Metrics) ?[]const u8 {
+    const lines = root.lines();
+    if (pos.row >= lines) return null;
+    const width = root.line_width(pos.row, metrics) catch return null;
+    if (pos.col >= width) return if (pos.row + 1 < lines) "\n" else null;
+    const egc, _, _ = root.egc_at(pos.row, pos.col, metrics) catch return null;
+    return egc;
+}
+
+fn char_before(root: Buffer.Root, pos: Cursor, metrics: Buffer.Metrics) ?[]const u8 {
+    if (pos.row == 0 and pos.col == 0) return null;
+    return char_at(root, prev_boundary(root, pos, metrics), metrics);
+}
+
+const CharCategory = enum { whitespace, eol, word, punctuation, unknown };
+
+fn categorize(egc: []const u8) CharCategory {
+    const c = egc[0];
+    if (c == '\n' or c == '\r') return .eol;
+    if (c < 0x80) return if (c == ' ' or c == '\t' or c == 0x0b or c == 0x0c)
+        .whitespace
+    else if (std.ascii.isAlphanumeric(c) or c == '_')
+        .word
+    else if (std.ascii.isPrint(c))
+        .punctuation
+    else
+        .unknown;
+    const len = std.unicode.utf8ByteSequenceLength(c) catch return .unknown;
+    if (len > egc.len) return .unknown;
+    const codepoint = std.unicode.utf8Decode(egc[0..len]) catch return .unknown;
+    return switch (codepoint) {
+        0x85, 0xa0, 0x1680, 0x2000...0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000 => .whitespace,
+        else => .word,
+    };
+}
+
+fn is_eol_char(egc: []const u8) bool {
+    return categorize(egc) == .eol;
+}
+
+fn is_whitespace_char(egc: []const u8) bool {
+    return switch (categorize(egc)) {
+        .whitespace, .eol => true,
+        else => false,
+    };
+}
+
+const WordTarget = enum {
+    next_word_start,
+    next_word_end,
+    prev_word_start,
+    next_long_word_start,
+    next_long_word_end,
+    prev_long_word_start,
+
+    fn direction(self: WordTarget) Direction {
+        return switch (self) {
+            .prev_word_start, .prev_long_word_start => .backward,
+            else => .forward,
+        };
+    }
+};
+
+fn is_word_boundary(a: []const u8, b: []const u8) bool {
+    return categorize(a) != categorize(b);
+}
+
+fn is_long_word_boundary(a: []const u8, b: []const u8) bool {
+    const category_a = categorize(a);
+    const category_b = categorize(b);
+    if ((category_a == .word and category_b == .punctuation) or (category_a == .punctuation and category_b == .word))
+        return false;
+    return category_a != category_b;
+}
+
+fn reached_target(target: WordTarget, prev: []const u8, next: []const u8) bool {
+    return switch (target) {
+        .next_word_start => is_word_boundary(prev, next) and (is_eol_char(next) or !is_whitespace_char(next)),
+        .next_word_end, .prev_word_start => is_word_boundary(prev, next) and (!is_whitespace_char(prev) or is_eol_char(next)),
+        .next_long_word_start => is_long_word_boundary(prev, next) and (is_eol_char(next) or !is_whitespace_char(next)),
+        .next_long_word_end, .prev_long_word_start => is_long_word_boundary(prev, next) and (!is_whitespace_char(prev) or is_eol_char(next)),
+    };
+}
+
+fn char_toward(root: Buffer.Root, pos: Cursor, direction: Direction, metrics: Buffer.Metrics) ?[]const u8 {
+    return switch (direction) {
+        .forward => char_at(root, pos, metrics),
+        .backward => char_before(root, pos, metrics),
+    };
+}
+
+fn step_toward(root: Buffer.Root, pos: Cursor, direction: Direction, metrics: Buffer.Metrics) Cursor {
+    return switch (direction) {
+        .forward => next_boundary(root, pos, metrics),
+        .backward => prev_boundary(root, pos, metrics),
+    };
+}
+
+fn range_to_target(root: Buffer.Root, origin: Selection, target: WordTarget, metrics: Buffer.Metrics) Selection {
+    const direction = target.direction();
+    var anchor = origin.begin;
+    var head = origin.end;
+    var prev_ch = char_toward(root, head, if (direction == .forward) .backward else .forward, metrics);
+    while (char_toward(root, head, direction, metrics)) |ch| {
+        if (!is_eol_char(ch)) break;
+        prev_ch = ch;
+        head = step_toward(root, head, direction, metrics);
+    }
+    if (prev_ch) |ch| {
+        if (is_eol_char(ch)) anchor = head;
+    }
+    const head_start = head;
+    while (char_toward(root, head, direction, metrics)) |next_ch| {
+        if (prev_ch == null or reached_target(target, prev_ch.?, next_ch)) {
+            if (!head.eql(head_start)) break;
+            anchor = head;
+        }
+        prev_ch = next_ch;
+        head = step_toward(root, head, direction, metrics);
+    }
+    return .{ .begin = anchor, .end = head };
+}
+
+fn word_move(root: Buffer.Root, sel: Selection, count: usize, target: WordTarget, metrics: Buffer.Metrics) Selection {
+    const head = sel.end;
+    switch (target.direction()) {
+        .backward => if (head.row == 0 and head.col == 0) return sel,
+        .forward => if (head.eql(buffer_end(root, metrics))) return sel,
+    }
+    var range: Selection = switch (target.direction()) {
+        .backward => if (is_forward(sel))
+            .{ .begin = head, .end = prev_boundary(root, head, metrics) }
+        else
+            .{ .begin = next_boundary(root, head, metrics), .end = head },
+        .forward => if (is_forward(sel))
+            .{ .begin = prev_boundary(root, head, metrics), .end = head }
+        else
+            .{ .begin = head, .end = next_boundary(root, head, metrics) },
+    };
+    for (0..count) |_| {
+        const next = range_to_target(root, range, target, metrics);
+        if (next.eql(range)) break;
+        range = next;
+    }
+    return range;
+}
+
+fn word_motion(ctx: command.Context, target: WordTarget, movement: Movement) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    const repeat = repeat_of(ctx);
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const sel = range_of(root, cursel, ed.metrics);
+        const word = word_move(root, sel, repeat, target, ed.metrics);
+        set_range(root, cursel, switch (movement) {
+            .extend => put_cursor(root, sel, cursor_char(root, word, ed.metrics), .extend, ed.metrics),
+            else => word,
+        }, ed.metrics);
+    };
+    ed.collapse_cursors();
+    ed.clamp(ctx.now);
+}
+
+const FindKind = enum { to, till };
+
+fn find_char_pos(root: Buffer.Root, sel: Selection, egc: []const u8, direction: Direction, kind: FindKind, metrics: Buffer.Metrics) ?Cursor {
+    const cursor = cursor_char(root, sel, metrics);
+    const after = next_boundary(root, cursor, metrics);
+    var pos = switch (kind) {
+        .to => if (direction == .forward) after else cursor,
+        .till => if (direction == .forward) next_boundary(root, after, metrics) else prev_boundary(root, cursor, metrics),
+    };
+    switch (direction) {
+        .forward => while (char_at(root, pos, metrics)) |ch| : (pos = next_boundary(root, pos, metrics)) {
+            if (std.mem.eql(u8, ch, egc)) break;
+        } else return null,
+        .backward => while (char_before(root, pos, metrics)) |ch| {
+            pos = prev_boundary(root, pos, metrics);
+            if (std.mem.eql(u8, ch, egc)) break;
+        } else return null,
+    }
+    return switch (kind) {
+        .to => pos,
+        .till => if (direction == .forward) prev_boundary(root, pos, metrics) else next_boundary(root, pos, metrics),
+    };
+}
+
+fn find_char(ctx: command.Context, direction: Direction, kind: FindKind, movement: Movement) command.Result {
+    var egc: []const u8 = undefined;
+    if (!try ctx.args.match(.{tp.extract(&egc)})) return error.Stop;
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const sel = range_of(root, cursel, ed.metrics);
+        const pos = find_char_pos(root, sel, egc, direction, kind, ed.metrics) orelse continue;
+        const from = if (movement == .extend) sel else collapse(root, sel, ed.metrics);
+        set_range(root, cursel, put_cursor(root, from, pos, .extend, ed.metrics), ed.metrics);
+    };
+    ed.collapse_cursors();
+    ed.clamp(ctx.now);
+}
+
+fn char_left(root: Buffer.Root, pos: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    pos.move_left(root, metrics) catch return error.Stop;
+}
+
+fn char_right(root: Buffer.Root, pos: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    pos.move_right(root, metrics) catch return error.Stop;
+}
+
+fn vertical_motion(ctx: command.Context, direction: Direction, movement: Movement) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    const repeat = repeat_of(ctx);
+    const last = root.lines() - 1;
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const sel = range_of(root, cursel, ed.metrics);
+        var pos = cursor_char(root, sel, ed.metrics);
+        if (pos.eql(cursel.cursor)) pos.target = cursel.cursor.target;
+        const row = switch (direction) {
+            .forward => @min(pos.row + repeat, last),
+            .backward => pos.row -| repeat,
+        };
+        if (movement == .extend and row == last and (root.line_width(row, ed.metrics) catch 0) == 0) continue;
+        for (0..repeat) |_| (switch (direction) {
+            .forward => pos.move_down(root, ed.metrics),
+            .backward => pos.move_up(root, ed.metrics),
+        }) catch break;
+        place(root, cursel, put_cursor(root, sel, pos, movement, ed.metrics), movement, ed.metrics);
+        cursel.cursor.target = pos.target;
+    };
+    ed.collapse_cursors();
+    ed.clamp(ctx.now);
+}
+
+const LineTarget = *const fn (root: Buffer.Root, row: usize, metrics: Buffer.Metrics) ?Cursor;
+
+fn line_motion(ctx: command.Context, target: LineTarget, movement: Movement) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const sel = range_of(root, cursel, ed.metrics);
+        const pos = target(root, cursor_char(root, sel, ed.metrics).row, ed.metrics) orelse continue;
+        place(root, cursel, put_cursor(root, sel, pos, movement, ed.metrics), movement, ed.metrics);
+    };
+    ed.collapse_cursors();
+    ed.clamp(ctx.now);
+}
+
+fn line_start_target(_: Buffer.Root, row: usize, _: Buffer.Metrics) ?Cursor {
+    return .{ .row = row };
+}
+
+fn line_end_target(root: Buffer.Root, row: usize, metrics: Buffer.Metrics) ?Cursor {
+    const end: Cursor = .{ .row = row, .col = root.line_width(row, metrics) catch 0 };
+    return if (end.col == 0) end else prev_boundary(root, end, metrics);
+}
+
+fn line_end_newline_target(root: Buffer.Root, row: usize, metrics: Buffer.Metrics) ?Cursor {
+    return .{ .row = row, .col = root.line_width(row, metrics) catch 0 };
+}
+
+fn first_nonwhitespace_target(root: Buffer.Root, row: usize, metrics: Buffer.Metrics) ?Cursor {
+    var pos: Cursor = .{ .row = row };
+    while (char_at(root, pos, metrics)) |ch| : (pos = next_boundary(root, pos, metrics)) {
+        if (is_eol_char(ch)) return null;
+        if (!is_whitespace_char(ch)) return pos;
+    }
+    return null;
+}
+
+fn line_indent_target(root: Buffer.Root, row: usize, metrics: Buffer.Metrics) ?Cursor {
+    return first_nonwhitespace_target(root, row, metrics) orelse .{ .row = row };
+}
+
+fn last_line(root: Buffer.Root, metrics: Buffer.Metrics) usize {
+    const lines = root.lines();
+    return if (lines > 1 and (root.line_width(lines - 1, metrics) catch 0) == 0) lines - 2 else lines - 1;
+}
+
+const FileTarget = *const fn (root: Buffer.Root, count: ?usize, metrics: Buffer.Metrics) ?Cursor;
+
+fn file_start_target(root: Buffer.Root, count: ?usize, metrics: Buffer.Metrics) ?Cursor {
+    return if (count) |_| line_target(root, count, metrics) else .{};
+}
+
+fn line_target(root: Buffer.Root, count: ?usize, metrics: Buffer.Metrics) ?Cursor {
+    const line = count orelse return null;
+    return .{ .row = @min(line -| 1, last_line(root, metrics)) };
+}
+
+fn last_line_target(root: Buffer.Root, _: ?usize, metrics: Buffer.Metrics) ?Cursor {
+    return .{ .row = last_line(root, metrics) };
+}
+
+fn goto_motion(ctx: command.Context, target: FileTarget, movement: Movement) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    const pos = target(root, count_of(ctx), ed.metrics) orelse return;
+    try ed.send_editor_jump_source();
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
+        set_range(root, cursel, put_cursor(root, range_of(root, cursel, ed.metrics), pos, movement, ed.metrics), ed.metrics);
+    ed.collapse_cursors();
+    ed.clamp(ctx.now);
+    try ed.send_editor_jump_destination();
+}
+
+const Page = enum { up, down, half_up, half_down };
+
+fn page_motion(ctx: command.Context, page: Page, movement: Movement) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    const screen = ed.screen_cursor(&ed.get_primary().cursor);
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const sel = range_of(root, cursel, ed.metrics);
+        var pos = cursor_char(root, sel, ed.metrics);
+        if (pos.eql(cursel.cursor)) pos.target = cursel.cursor.target;
+        switch (page) {
+            .up => pos.move_page_up(root, &ed.view, ed.metrics),
+            .down => pos.move_page_down(root, &ed.view, ed.metrics),
+            .half_up => pos.move_half_page_up(root, &ed.view, ed.metrics),
+            .half_down => pos.move_half_page_down(root, &ed.view, ed.metrics),
+        }
+        place(root, cursel, put_cursor(root, sel, pos, movement, ed.metrics), movement, ed.metrics);
+        cursel.cursor.target = pos.target;
+    };
+    ed.collapse_cursors();
+    if (screen) |cursor|
+        ed.update_scroll_dest_abs(ed.get_primary().cursor.row -| cursor.row, ctx.now)
+    else
+        ed.clamp(ctx.now);
+}
+
+fn is_empty_line(root: Buffer.Root, row: usize, metrics: Buffer.Metrics) bool {
+    return row + 1 < root.lines() and (root.line_width(row, metrics) catch 0) == 0;
+}
+
+fn next_paragraph(root: Buffer.Root, sel: Selection, count: usize, movement: Movement, metrics: Buffer.Metrics) Selection {
+    const lines = root.lines();
+    const cursor = cursor_char(root, sel, metrics);
+    var line = cursor.row;
+    const line_end: Cursor = .{ .row = line, .col = root.line_width(line, metrics) catch 0 };
+    const last_char = cursor.eql(if (line + 1 < lines) line_end else prev_boundary(root, line_end, metrics));
+    const empty_to_line = is_empty_line(root, line, metrics) and !is_empty_line(root, @min(line + 1, lines - 1), metrics);
+    if (empty_to_line and last_char) line += 1;
+    var last = line;
+    for (0..count) |_| {
+        while (line < lines and !is_empty_line(root, line, metrics)) line += 1;
+        while (line < lines and is_empty_line(root, line, metrics)) line += 1;
+        if (line == last) break;
+        last = line;
+    }
+    const head = line_start_pos(root, line, metrics);
+    const anchor = switch (movement) {
+        .extend => put_cursor(root, sel, head, .extend, metrics).begin,
+        else => if (empty_to_line and last_char) sel.end else cursor,
+    };
+    return .{ .begin = anchor, .end = head };
+}
+
+fn prev_paragraph(root: Buffer.Root, sel: Selection, count: usize, movement: Movement, metrics: Buffer.Metrics) Selection {
+    const cursor = cursor_char(root, sel, metrics);
+    var line = cursor.row;
+    const first_char = cursor.col == 0;
+    const empty_to_line = is_empty_line(root, line -| 1, metrics) and !is_empty_line(root, line, metrics);
+    if (empty_to_line and !first_char) line += 1;
+    var last = line;
+    for (0..count) |_| {
+        while (line > 0 and is_empty_line(root, line - 1, metrics)) line -= 1;
+        while (line > 0 and !is_empty_line(root, line - 1, metrics)) line -= 1;
+        if (line == last) break;
+        last = line;
+    }
+    const head = line_start_pos(root, line, metrics);
+    const anchor = switch (movement) {
+        .extend => put_cursor(root, sel, head, .extend, metrics).begin,
+        else => if (empty_to_line and first_char) cursor else sel.end,
+    };
+    return .{ .begin = anchor, .end = head };
+}
+
+const ParagraphMotion = *const fn (root: Buffer.Root, sel: Selection, count: usize, movement: Movement, metrics: Buffer.Metrics) Selection;
+
+fn paragraph_motion(ctx: command.Context, motion: ParagraphMotion, movement: Movement) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    const repeat = repeat_of(ctx);
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
+        set_range(root, cursel, motion(root, range_of(root, cursel, ed.metrics), repeat, movement, ed.metrics), ed.metrics);
+    ed.collapse_cursors();
+    ed.clamp(ctx.now);
+}
+
+fn line_range(root: Buffer.Root, sel: Selection, metrics: Buffer.Metrics) struct { usize, usize } {
+    const range = normalized(sel);
+    const to = if (range.empty()) range.end else prev_boundary(root, range.end, metrics);
+    return .{ range.begin.row, @max(to.row, range.begin.row) };
+}
+
+fn with_direction_of(sel: Selection, range: Selection) Selection {
+    return if (sel.begin.right_of(sel.end)) reversed(range) else range;
+}
+
+fn extend_line_below_range(root: Buffer.Root, sel: Selection, count: usize, metrics: Buffer.Metrics) Selection {
+    const lines = root.lines();
+    const start_line, const end_line = line_range(root, sel, metrics);
+    const start = line_start_pos(root, start_line, metrics);
+    const end = line_start_pos(root, @min(end_line + 1, lines), metrics);
+    const range = normalized(sel);
+    const below = if (range.begin.eql(start) and range.end.eql(end)) end_line + count + 1 else end_line + count;
+    return .{ .begin = start, .end = line_start_pos(root, @min(below, lines), metrics) };
+}
+
+fn line_bounds_range(root: Buffer.Root, sel: Selection, metrics: Buffer.Metrics) error{Stop}!Selection {
+    const start_line, const end_line = line_range(root, sel, metrics);
+    return with_direction_of(sel, .{
+        .begin = line_start_pos(root, start_line, metrics),
+        .end = line_start_pos(root, @min(end_line + 1, root.lines()), metrics),
+    });
+}
+
+fn shrink_line_bounds_range(root: Buffer.Root, sel: Selection, metrics: Buffer.Metrics) error{Stop}!Selection {
+    const lines = root.lines();
+    const start_line, const end_line = line_range(root, sel, metrics);
+    if (start_line == end_line) return sel;
+    const range = normalized(sel);
+    var start = line_start_pos(root, start_line, metrics);
+    var end = line_start_pos(root, @min(end_line + 1, lines), metrics);
+    if (!start.eql(range.begin)) start = line_start_pos(root, @min(start_line + 1, lines), metrics);
+    if (!end.eql(range.end)) end = line_start_pos(root, end_line, metrics);
+    return with_direction_of(sel, .{ .begin = start, .end = end });
+}
+
+fn pos_at_col(root: Buffer.Root, row: usize, col: usize, metrics: Buffer.Metrics) ?Cursor {
+    const width = root.line_width(row, metrics) catch return null;
+    if (col > width) return null;
+    if (col < width) {
+        _, _, const offset = root.egc_at(row, col, metrics) catch return null;
+        if (offset != 0) return null;
+    }
+    return .{ .row = row, .col = col, .target = col };
+}
+
+fn copy_selection_on_line(ctx: command.Context, direction: Direction) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    const count = repeat_of(ctx);
+    const lines = root.lines();
+    const primary = ed.get_primary();
+    var copies: std.ArrayList(CurSel) = .empty;
+    defer copies.deinit(ed.allocator);
+    var primary_copies: std.ArrayList(CurSel) = .empty;
+    defer primary_copies.deinit(ed.allocator);
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const sel = range_of(root, cursel, ed.metrics);
+        const head, const anchor = if (is_forward(sel))
+            .{ prev_boundary(root, sel.end, ed.metrics), sel.begin }
+        else
+            .{ sel.end, prev_boundary(root, sel.begin, ed.metrics) };
+        const height = @max(head.row, anchor.row) - @min(head.row, anchor.row) + 1;
+        const list = if (cursel == primary) &primary_copies else &copies;
+        var added: usize = 0;
+        var i: usize = 0;
+        while (added < count) : (i += 1) {
+            const offset = (i + 1) * height;
+            const anchor_row = if (direction == .forward) anchor.row + offset else anchor.row -| offset;
+            const head_row = if (direction == .forward) head.row + offset else head.row -| offset;
+            if (anchor_row >= lines or head_row >= lines) break;
+            if (pos_at_col(root, anchor_row, anchor.col, ed.metrics)) |copy_anchor| if (pos_at_col(root, head_row, head.col, ed.metrics)) |copy_head| {
+                var copy: CurSel = .{};
+                set_range(root, &copy, put_cursor(root, .from_cursor(&copy_anchor), copy_head, .extend, ed.metrics), ed.metrics);
+                try list.append(ed.allocator, copy);
+                added += 1;
+            };
+            if (anchor_row == 0 and head_row == 0) break;
+        }
+    };
+    if (copies.items.len == 0 and primary_copies.items.len == 0) return;
+    var cursels: std.ArrayList(CurSel) = .empty;
+    defer cursels.deinit(ed.allocator);
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        if (cursel != primary) try cursels.append(ed.allocator, cursel.*);
+    };
+    try cursels.appendSlice(ed.allocator, copies.items);
+    try cursels.append(ed.allocator, primary.*);
+    try cursels.appendSlice(ed.allocator, primary_copies.items);
+    ed.cursels.clearRetainingCapacity();
+    for (cursels.items) |cursel| (try ed.cursels.addOne(ed.allocator)).* = cursel;
+    ed.collapse_cursors();
+    ed.clamp(ctx.now);
+}
+
+fn flow_selection(ctx: command.Context, name: []const u8) command.Result {
+    try command.executeName(name, ctx);
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        if (has_range(cursel)) set_range(root, cursel, normalized(cursel.selection.?), ed.metrics);
+    };
+}
+
+fn extend_search(ctx: command.Context, direction: Direction) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const saved = try ed.allocator.dupe(?CurSel, ed.cursels.items);
+    defer ed.allocator.free(saved);
+    try search_helix(ctx, direction);
+    var found = ed.get_primary().*;
+    found.meta = .empty;
+    ed.cursels.clearRetainingCapacity();
+    for (saved) |cursel_| if (cursel_) |cursel| {
+        var kept = cursel;
+        kept.meta = .empty;
+        (try ed.cursels.addOne(ed.allocator)).* = kept;
+    };
+    (try ed.cursels.addOne(ed.allocator)).* = found;
+    ed.collapse_cursors();
+    ed.clamp(ctx.now);
+}
+
+fn has_range(cursel: *const CurSel) bool {
+    const sel = cursel.selection orelse return false;
+    return !sel.empty();
+}
+
+fn is_single_grapheme(root: Buffer.Root, sel: Selection, metrics: Buffer.Metrics) bool {
+    const range = normalized(sel);
+    return next_boundary(root, range.begin, metrics).eql(range.end);
+}
+
+fn fits_beams(ed: *Editor, root: Buffer.Root) bool {
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        if (has_range(cursel) and !is_single_grapheme(root, cursel.selection.?, ed.metrics)) return false;
+    };
+    return true;
+}
+
+fn run_on_beams(ed: *Editor, name: []const u8, ctx: command.Context) command.Result {
+    const root = try ed.buf_root();
+    const forward = try ed.allocator.alloc(?bool, ed.cursels.items.len);
+    defer ed.allocator.free(forward);
+    for (ed.cursels.items, forward) |*cursel_, *is_forward_| {
+        is_forward_.* = null;
+        if (cursel_.*) |*cursel| if (has_range(cursel)) {
+            const sel = cursel.selection.?;
+            is_forward_.* = is_forward(sel);
+            cursel.cursor = cursor_char(root, sel, ed.metrics);
+            cursel.selection = null;
+        };
+    }
+    try command.executeName(name, ctx);
+    if (ed.cursels.items.len != forward.len) return;
+    const root_ = try ed.buf_root();
+    for (ed.cursels.items, forward) |*cursel_, is_forward_| if (cursel_.*) |*cursel| if (is_forward_) |forward_| {
+        const range: Selection = .{ .begin = cursel.cursor, .end = next_boundary(root_, cursel.cursor, ed.metrics) };
+        set_range(root_, cursel, if (forward_) range else reversed(range), ed.metrics);
+    };
+}
+
+const PairSide = enum { open, close };
+
+fn insert_pair(ctx: command.Context, name: []const u8, side: PairSide) command.Result {
+    var left: []const u8 = undefined;
+    var right: []const u8 = undefined;
+    if (!try ctx.args.match(.{ tp.extract(&left), tp.extract(&right) }))
+        return error.InvalidSmartInsertPairArguments;
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    if (fits_beams(ed, try ed.buf_root())) return run_on_beams(ed, name, ctx);
+    try insert_at_heads(ed, if (side == .open) left else right, ctx.now);
+}
+
+fn insert_at_heads(ed: *Editor, text: []const u8, now: std.Io.Timestamp) command.Result {
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const range: ?Selection = if (has_range(cursel)) cursel.selection.? else null;
+        if (range) |sel| {
+            cursel.cursor = cursor_char(root, sel, ed.metrics);
+            cursel.selection = null;
+        }
+        const at = cursel.cursor;
+        const before = root;
+        root = try ed.insert(root, cursel, text, b.allocator);
+        if (range) |sel| {
+            var mapped = sel;
+            mapped.nudge_insert(.insert(.{ .begin = at, .end = cursel.cursor }, before, root, ed.metrics));
+            set_range(root, cursel, mapped, ed.metrics);
+        }
+    };
+    try ed.update_buf(root, now);
+    ed.clamp(now);
+}
+
+const DeleteRegion = *const fn (root: Buffer.Root, at: Cursor, metrics: Buffer.Metrics) Selection;
+
+fn delete_at_heads(ed: *Editor, region: DeleteRegion, direction: Direction, now: std.Io.Timestamp) command.Result {
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const range: ?Selection = if (has_range(cursel)) cursel.selection.? else null;
+        const at = if (range) |sel| cursor_char(root, sel, ed.metrics) else cursel.cursor;
+        const deleted = normalized(region(root, at, ed.metrics));
+        if (deleted.empty()) continue;
+        var mapped = range orelse Selection.from_cursor(&at);
+        if (direction == .forward and is_forward(mapped)) mapped.end = next_boundary(root, mapped.end, ed.metrics);
+        cursel.selection = deleted;
+        const before = root;
+        root = try ed.delete_selection(root, cursel, b.allocator);
+        if (range != null and mapped.nudge_delete(.delete(deleted, before, root, ed.metrics)))
+            set_range(root, cursel, mapped, ed.metrics);
+    };
+    try ed.update_buf(root, now);
+    ed.clamp(now);
+}
+
+fn char_backward_region(root: Buffer.Root, at: Cursor, metrics: Buffer.Metrics) Selection {
+    return .{ .begin = prev_boundary(root, at, metrics), .end = at };
+}
+
+fn char_forward_region(root: Buffer.Root, at: Cursor, metrics: Buffer.Metrics) Selection {
+    return .{ .begin = at, .end = next_boundary(root, at, metrics) };
+}
+
+fn word_backward_region(root: Buffer.Root, at: Cursor, metrics: Buffer.Metrics) Selection {
+    return .{ .begin = normalized(word_move(root, .from_cursor(&at), 1, .prev_word_start, metrics)).begin, .end = at };
+}
+
+fn word_forward_region(root: Buffer.Root, at: Cursor, metrics: Buffer.Metrics) Selection {
+    return .{ .begin = at, .end = normalized(word_move(root, .from_cursor(&at), 1, .next_word_end, metrics)).end };
+}
+
+fn line_start_region(root: Buffer.Root, at: Cursor, metrics: Buffer.Metrics) Selection {
+    const first: Cursor = .{ .row = at.row };
+    const head: Cursor = if (at.eql(first) and at.row > 0)
+        .{ .row = at.row - 1, .col = root.line_width(at.row - 1, metrics) catch 0 }
+    else if (first_nonwhitespace_target(root, at.row, metrics)) |pos|
+        if (at.right_of(pos)) pos else first
+    else
+        first;
+    return .{ .begin = head, .end = at };
+}
+
+fn line_end_region(root: Buffer.Root, at: Cursor, metrics: Buffer.Metrics) Selection {
+    const end: Cursor = .{ .row = at.row, .col = root.line_width(at.row, metrics) catch 0 };
+    return .{ .begin = at, .end = if (at.eql(end)) line_start_pos(root, at.row + 1, metrics) else end };
+}
+
+fn insert_before_range(_: Buffer.Root, sel: Selection, _: Buffer.Metrics) error{Stop}!Selection {
+    return to_insert_before(sel);
+}
+
+fn insert_after_range(root: Buffer.Root, sel: Selection, metrics: Buffer.Metrics) error{Stop}!Selection {
+    return to_insert_after(root, sel, metrics);
+}
+
+fn open_line(ctx: command.Context, direction: Direction) command.Result {
+    state().insert_entry = .insert;
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const sel = normalized(range_of(root, cursel, ed.metrics));
+        cursel.selection = null;
+        cursel.cursor = if (direction == .forward) prev_boundary(root, sel.end, ed.metrics) else sel.begin;
+    };
+    try command.executeName(if (direction == .forward) "smart_insert_line_after" else "smart_insert_line_before", ctx);
 }
 
 const Commands = command.Collection(cmds_);
@@ -473,113 +1172,494 @@ const cmds_ = struct {
     }
     pub const match_brackets_meta: Meta = .{ .description = "Go to matching bracket" };
 
-    pub fn extend_line_below(_: *void, ctx: Ctx) Result {
-        const mv = tui.mainview() orelse return;
-        const ed = mv.get_active_editor() orelse return;
-        const root = try ed.buf_root();
-
-        var repeat: usize = 1;
-        _ = ctx.args.match(.{tp.extract(&repeat)}) catch false;
-        while (repeat > 0) : (repeat -= 1) {
-            for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-                const sel = enable_selection_normal(cursel);
-                sel.normalize();
-
-                try Editor.move_cursor_begin(root, &sel.begin, ed.metrics);
-                try Editor.move_cursor_end(root, &sel.end, ed.metrics);
-                try Editor.move_cursor_right(root, &sel.end, ed.metrics);
-                cursel.cursor = sel.end;
-            };
-        }
-
-        ed.clamp(ctx.now);
+    pub fn move_char_left(_: *void, ctx: Ctx) Result {
+        try char_motion(ctx, char_left, .move);
     }
-    pub const extend_line_below_meta: Meta = .{ .arguments = &.{.integer}, .description = "Select current line, if already selected, extend to next line" };
+    pub const move_char_left_meta: Meta = .{ .description = "Move left", .arguments = &.{.integer} };
+
+    pub fn move_char_right(_: *void, ctx: Ctx) Result {
+        try char_motion(ctx, char_right, .move);
+    }
+    pub const move_char_right_meta: Meta = .{ .description = "Move right", .arguments = &.{.integer} };
+
+    pub fn extend_char_left(_: *void, ctx: Ctx) Result {
+        try char_motion(ctx, char_left, .extend);
+    }
+    pub const extend_char_left_meta: Meta = .{ .description = "Extend left", .arguments = &.{.integer} };
+
+    pub fn extend_char_right(_: *void, ctx: Ctx) Result {
+        try char_motion(ctx, char_right, .extend);
+    }
+    pub const extend_char_right_meta: Meta = .{ .description = "Extend right", .arguments = &.{.integer} };
+
+    pub fn move_char_left_insert(_: *void, ctx: Ctx) Result {
+        try char_motion(ctx, char_left, .beam);
+    }
+    pub const move_char_left_insert_meta: Meta = .{ .description = "Move left (insert mode)" };
+
+    pub fn move_char_right_insert(_: *void, ctx: Ctx) Result {
+        try char_motion(ctx, char_right, .beam);
+    }
+    pub const move_char_right_insert_meta: Meta = .{ .description = "Move right (insert mode)" };
+
+    pub fn move_visual_line_up(_: *void, ctx: Ctx) Result {
+        try vertical_motion(ctx, .backward, .move);
+    }
+    pub const move_visual_line_up_meta: Meta = .{ .description = "Move up", .arguments = &.{.integer} };
+
+    pub fn move_visual_line_down(_: *void, ctx: Ctx) Result {
+        try vertical_motion(ctx, .forward, .move);
+    }
+    pub const move_visual_line_down_meta: Meta = .{ .description = "Move down", .arguments = &.{.integer} };
+
+    pub fn extend_visual_line_up(_: *void, ctx: Ctx) Result {
+        try vertical_motion(ctx, .backward, .extend);
+    }
+    pub const extend_visual_line_up_meta: Meta = .{ .description = "Extend up", .arguments = &.{.integer} };
+
+    pub fn extend_visual_line_down(_: *void, ctx: Ctx) Result {
+        try vertical_motion(ctx, .forward, .extend);
+    }
+    pub const extend_visual_line_down_meta: Meta = .{ .description = "Extend down", .arguments = &.{.integer} };
+
+    pub fn move_visual_line_up_insert(_: *void, ctx: Ctx) Result {
+        try vertical_motion(ctx, .backward, .beam);
+    }
+    pub const move_visual_line_up_insert_meta: Meta = .{ .description = "Move up (insert mode)" };
+
+    pub fn move_visual_line_down_insert(_: *void, ctx: Ctx) Result {
+        try vertical_motion(ctx, .forward, .beam);
+    }
+    pub const move_visual_line_down_insert_meta: Meta = .{ .description = "Move down (insert mode)" };
 
     pub fn move_next_word_start(_: *void, ctx: Ctx) Result {
-        try move_to_word(ctx, move_cursor_word_right_helix);
+        try word_motion(ctx, .next_word_start, .move);
     }
     pub const move_next_word_start_meta: Meta = .{ .description = "Move next word start", .arguments = &.{.integer} };
 
     pub fn extend_next_word_start(_: *void, ctx: Ctx) Result {
-        try extend_to_word(ctx, move_cursor_word_right_helix);
+        try word_motion(ctx, .next_word_start, .extend);
     }
     pub const extend_next_word_start_meta: Meta = .{ .description = "Extend next word start", .arguments = &.{.integer} };
 
-    pub fn goto_line_helix(_: *void, ctx: Ctx) Result {
-        const mv = tui.mainview() orelse return;
-        const ed = mv.get_active_editor() orelse return;
-        try ed.send_editor_jump_source();
-        var line: usize = 0;
-        _ = ctx.args.match(.{tp.extract(&line)}) catch false;
-        const root = ed.buf_root() catch return;
-        const primary = ed.get_primary();
-        try primary.cursor.move_to(root, line -| 1, primary.cursor.col, ed.metrics);
-        ed.clamp(ctx.now);
-        try ed.send_editor_jump_destination();
-    }
-    pub const goto_line_helix_meta: Meta = .{ .description = "Go to line (helix)", .arguments = &.{.integer} };
-
-    pub fn select_to_line_helix(_: *void, ctx: Ctx) Result {
-        const mv = tui.mainview() orelse return;
-        const ed = mv.get_active_editor() orelse return;
-        try ed.send_editor_jump_source();
-        const root = ed.buf_root() catch return;
-        ed.with_selections_const_arg(root, move_cursor_to_line_helix, ctx) catch {};
-        ed.clamp(ctx.now);
-        try ed.send_editor_jump_destination();
-    }
-    pub const select_to_line_helix_meta: Meta = .{ .arguments = &.{.integer} };
-
-    pub fn move_next_long_word_start(_: *void, ctx: Ctx) Result {
-        try move_to_word(ctx, move_cursor_long_word_right);
-    }
-    pub const move_next_long_word_start_meta: Meta = .{ .description = "Move next long word start", .arguments = &.{.integer} };
-
-    pub fn extend_next_long_word_start(_: *void, ctx: Ctx) Result {
-        try extend_to_word(ctx, move_cursor_long_word_right);
-    }
-    pub const extend_next_long_word_start_meta: Meta = .{ .description = "Extend next long word start", .arguments = &.{.integer} };
-
     pub fn move_prev_word_start(_: *void, ctx: Ctx) Result {
-        try move_to_word(ctx, move_cursor_word_left_helix);
+        try word_motion(ctx, .prev_word_start, .move);
     }
     pub const move_prev_word_start_meta: Meta = .{ .description = "Move previous word start", .arguments = &.{.integer} };
 
     pub fn extend_prev_word_start(_: *void, ctx: Ctx) Result {
-        try extend_to_word(ctx, move_cursor_word_left_helix);
+        try word_motion(ctx, .prev_word_start, .extend);
     }
     pub const extend_prev_word_start_meta: Meta = .{ .description = "Extend previous word start", .arguments = &.{.integer} };
 
-    pub fn move_prev_long_word_start(_: *void, ctx: Ctx) Result {
-        try move_to_word(ctx, move_cursor_long_word_left);
-    }
-    pub const move_prev_long_word_start_meta: Meta = .{ .description = "Move previous long word start", .arguments = &.{.integer} };
-
-    pub fn extend_prev_long_word_start(_: *void, ctx: Ctx) Result {
-        try extend_to_word(ctx, move_cursor_long_word_left);
-    }
-    pub const extend_prev_long_word_start_meta: Meta = .{ .description = "Extend previous word start", .arguments = &.{.integer} };
-
     pub fn move_next_word_end(_: *void, ctx: Ctx) Result {
-        try move_to_word(ctx, move_cursor_word_right_end_helix);
+        try word_motion(ctx, .next_word_end, .move);
     }
     pub const move_next_word_end_meta: Meta = .{ .description = "Move next word end", .arguments = &.{.integer} };
 
     pub fn extend_next_word_end(_: *void, ctx: Ctx) Result {
-        try extend_to_word(ctx, move_cursor_word_right_end_helix);
+        try word_motion(ctx, .next_word_end, .extend);
     }
     pub const extend_next_word_end_meta: Meta = .{ .description = "Extend next word end", .arguments = &.{.integer} };
 
+    pub fn move_next_long_word_start(_: *void, ctx: Ctx) Result {
+        try word_motion(ctx, .next_long_word_start, .move);
+    }
+    pub const move_next_long_word_start_meta: Meta = .{ .description = "Move next long word start", .arguments = &.{.integer} };
+
+    pub fn extend_next_long_word_start(_: *void, ctx: Ctx) Result {
+        try word_motion(ctx, .next_long_word_start, .extend);
+    }
+    pub const extend_next_long_word_start_meta: Meta = .{ .description = "Extend next long word start", .arguments = &.{.integer} };
+
+    pub fn move_prev_long_word_start(_: *void, ctx: Ctx) Result {
+        try word_motion(ctx, .prev_long_word_start, .move);
+    }
+    pub const move_prev_long_word_start_meta: Meta = .{ .description = "Move previous long word start", .arguments = &.{.integer} };
+
+    pub fn extend_prev_long_word_start(_: *void, ctx: Ctx) Result {
+        try word_motion(ctx, .prev_long_word_start, .extend);
+    }
+    pub const extend_prev_long_word_start_meta: Meta = .{ .description = "Extend previous long word start", .arguments = &.{.integer} };
+
     pub fn move_next_long_word_end(_: *void, ctx: Ctx) Result {
-        try move_to_word(ctx, move_cursor_long_word_right_end);
+        try word_motion(ctx, .next_long_word_end, .move);
     }
     pub const move_next_long_word_end_meta: Meta = .{ .description = "Move next long word end", .arguments = &.{.integer} };
 
     pub fn extend_next_long_word_end(_: *void, ctx: Ctx) Result {
-        try extend_to_word(ctx, move_cursor_long_word_right_end);
+        try word_motion(ctx, .next_long_word_end, .extend);
     }
     pub const extend_next_long_word_end_meta: Meta = .{ .description = "Extend next long word end", .arguments = &.{.integer} };
+
+    pub fn goto_line_start(_: *void, ctx: Ctx) Result {
+        try line_motion(ctx, line_start_target, .move);
+    }
+    pub const goto_line_start_meta: Meta = .{ .description = "Go to line start" };
+
+    pub fn extend_to_line_start(_: *void, ctx: Ctx) Result {
+        try line_motion(ctx, line_start_target, .extend);
+    }
+    pub const extend_to_line_start_meta: Meta = .{ .description = "Extend to line start" };
+
+    pub fn goto_line_end(_: *void, ctx: Ctx) Result {
+        try line_motion(ctx, line_end_target, .move);
+    }
+    pub const goto_line_end_meta: Meta = .{ .description = "Go to line end" };
+
+    pub fn extend_to_line_end(_: *void, ctx: Ctx) Result {
+        try line_motion(ctx, line_end_target, .extend);
+    }
+    pub const extend_to_line_end_meta: Meta = .{ .description = "Extend to line end" };
+
+    pub fn goto_first_nonwhitespace(_: *void, ctx: Ctx) Result {
+        try line_motion(ctx, first_nonwhitespace_target, .move);
+    }
+    pub const goto_first_nonwhitespace_meta: Meta = .{ .description = "Go to first non-blank in line" };
+
+    pub fn extend_to_first_nonwhitespace(_: *void, ctx: Ctx) Result {
+        try line_motion(ctx, first_nonwhitespace_target, .extend);
+    }
+    pub const extend_to_first_nonwhitespace_meta: Meta = .{ .description = "Extend to first non-blank in line" };
+
+    pub fn goto_line_start_insert(_: *void, ctx: Ctx) Result {
+        try line_motion(ctx, line_start_target, .beam);
+    }
+    pub const goto_line_start_insert_meta: Meta = .{ .description = "Go to line start (insert mode)" };
+
+    pub fn goto_line_end_newline_insert(_: *void, ctx: Ctx) Result {
+        try line_motion(ctx, line_end_newline_target, .beam);
+    }
+    pub const goto_line_end_newline_insert_meta: Meta = .{ .description = "Go to line end (insert mode)" };
+
+    pub fn goto_file_start(_: *void, ctx: Ctx) Result {
+        try goto_motion(ctx, file_start_target, .move);
+    }
+    pub const goto_file_start_meta: Meta = .{ .description = "Go to line number or file start", .arguments = &.{.integer} };
+
+    pub fn extend_to_file_start(_: *void, ctx: Ctx) Result {
+        try goto_motion(ctx, file_start_target, .extend);
+    }
+    pub const extend_to_file_start_meta: Meta = .{ .description = "Extend to line number or file start", .arguments = &.{.integer} };
+
+    pub fn goto_line_helix(_: *void, ctx: Ctx) Result {
+        try goto_motion(ctx, line_target, .move);
+    }
+    pub const goto_line_helix_meta: Meta = .{ .description = "Go to line number", .arguments = &.{.integer} };
+
+    pub fn extend_to_line_helix(_: *void, ctx: Ctx) Result {
+        try goto_motion(ctx, line_target, .extend);
+    }
+    pub const extend_to_line_helix_meta: Meta = .{ .description = "Extend to line number", .arguments = &.{.integer} };
+
+    pub fn goto_last_line(_: *void, ctx: Ctx) Result {
+        try goto_motion(ctx, last_line_target, .move);
+    }
+    pub const goto_last_line_meta: Meta = .{ .description = "Go to last line" };
+
+    pub fn extend_to_last_line(_: *void, ctx: Ctx) Result {
+        try goto_motion(ctx, last_line_target, .extend);
+    }
+    pub const extend_to_last_line_meta: Meta = .{ .description = "Extend to last line" };
+
+    pub fn page_up(_: *void, ctx: Ctx) Result {
+        try page_motion(ctx, .up, .move);
+    }
+    pub const page_up_meta: Meta = .{ .description = "Move page up" };
+
+    pub fn page_down(_: *void, ctx: Ctx) Result {
+        try page_motion(ctx, .down, .move);
+    }
+    pub const page_down_meta: Meta = .{ .description = "Move page down" };
+
+    pub fn page_cursor_half_up(_: *void, ctx: Ctx) Result {
+        try page_motion(ctx, .half_up, .move);
+    }
+    pub const page_cursor_half_up_meta: Meta = .{ .description = "Move half page up" };
+
+    pub fn page_cursor_half_down(_: *void, ctx: Ctx) Result {
+        try page_motion(ctx, .half_down, .move);
+    }
+    pub const page_cursor_half_down_meta: Meta = .{ .description = "Move half page down" };
+
+    pub fn extend_page_up(_: *void, ctx: Ctx) Result {
+        try page_motion(ctx, .up, .extend);
+    }
+    pub const extend_page_up_meta: Meta = .{ .description = "Extend page up" };
+
+    pub fn extend_page_down(_: *void, ctx: Ctx) Result {
+        try page_motion(ctx, .down, .extend);
+    }
+    pub const extend_page_down_meta: Meta = .{ .description = "Extend page down" };
+
+    pub fn extend_page_cursor_half_up(_: *void, ctx: Ctx) Result {
+        try page_motion(ctx, .half_up, .extend);
+    }
+    pub const extend_page_cursor_half_up_meta: Meta = .{ .description = "Extend half page up" };
+
+    pub fn extend_page_cursor_half_down(_: *void, ctx: Ctx) Result {
+        try page_motion(ctx, .half_down, .extend);
+    }
+    pub const extend_page_cursor_half_down_meta: Meta = .{ .description = "Extend half page down" };
+
+    pub fn page_up_insert(_: *void, ctx: Ctx) Result {
+        try page_motion(ctx, .up, .beam);
+    }
+    pub const page_up_insert_meta: Meta = .{ .description = "Move page up (insert mode)" };
+
+    pub fn page_down_insert(_: *void, ctx: Ctx) Result {
+        try page_motion(ctx, .down, .beam);
+    }
+    pub const page_down_insert_meta: Meta = .{ .description = "Move page down (insert mode)" };
+
+    pub fn goto_prev_paragraph(_: *void, ctx: Ctx) Result {
+        try paragraph_motion(ctx, prev_paragraph, .move);
+    }
+    pub const goto_prev_paragraph_meta: Meta = .{ .description = "Go to previous paragraph", .arguments = &.{.integer} };
+
+    pub fn goto_next_paragraph(_: *void, ctx: Ctx) Result {
+        try paragraph_motion(ctx, next_paragraph, .move);
+    }
+    pub const goto_next_paragraph_meta: Meta = .{ .description = "Go to next paragraph", .arguments = &.{.integer} };
+
+    pub fn extend_prev_paragraph(_: *void, ctx: Ctx) Result {
+        try paragraph_motion(ctx, prev_paragraph, .extend);
+    }
+    pub const extend_prev_paragraph_meta: Meta = .{ .description = "Extend to previous paragraph", .arguments = &.{.integer} };
+
+    pub fn extend_next_paragraph(_: *void, ctx: Ctx) Result {
+        try paragraph_motion(ctx, next_paragraph, .extend);
+    }
+    pub const extend_next_paragraph_meta: Meta = .{ .description = "Extend to next paragraph", .arguments = &.{.integer} };
+
+    pub fn extend_line_below(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const root = try ed.buf_root();
+        const repeat = repeat_of(ctx);
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
+            set_range(root, cursel, extend_line_below_range(root, range_of(root, cursel, ed.metrics), repeat, ed.metrics), ed.metrics);
+        ed.collapse_cursors();
+        ed.clamp(ctx.now);
+    }
+    pub const extend_line_below_meta: Meta = .{ .arguments = &.{.integer}, .description = "Select current line, if already selected, extend to next line" };
+
+    pub fn extend_to_line_bounds(_: *void, ctx: Ctx) Result {
+        try object_selection(ctx, line_bounds_range);
+    }
+    pub const extend_to_line_bounds_meta: Meta = .{ .description = "Extend selection to line bounds" };
+
+    pub fn shrink_to_line_bounds(_: *void, ctx: Ctx) Result {
+        try object_selection(ctx, shrink_line_bounds_range);
+    }
+    pub const shrink_to_line_bounds_meta: Meta = .{ .description = "Shrink selection to line bounds" };
+
+    pub fn select_all_helix(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const root = try ed.buf_root();
+        ed.cancel_all_selections();
+        set_range(root, ed.get_primary(), .{ .begin = .{}, .end = buffer_end(root, ed.metrics) }, ed.metrics);
+        ed.clamp(ctx.now);
+    }
+    pub const select_all_helix_meta: Meta = .{ .description = "Select whole document" };
+
+    pub fn remove_primary_selection(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        var count: usize = 0;
+        for (ed.cursels.items) |cursel| {
+            if (cursel != null) count += 1;
+        }
+        if (count < 2) return ed.logger.print("no selections remaining", .{});
+        try ed.pop_cursor(ctx);
+    }
+    pub const remove_primary_selection_meta: Meta = .{ .description = "Remove primary selection" };
+
+    pub fn copy_selection_on_next_line(_: *void, ctx: Ctx) Result {
+        try copy_selection_on_line(ctx, .forward);
+    }
+    pub const copy_selection_on_next_line_meta: Meta = .{ .description = "Copy selection on next line", .arguments = &.{.integer} };
+
+    pub fn copy_selection_on_prev_line(_: *void, ctx: Ctx) Result {
+        try copy_selection_on_line(ctx, .backward);
+    }
+    pub const copy_selection_on_prev_line_meta: Meta = .{ .description = "Copy selection on previous line", .arguments = &.{.integer} };
+
+    pub fn expand_selection_helix(_: *void, ctx: Ctx) Result {
+        try flow_selection(ctx, "expand_selection");
+    }
+    pub const expand_selection_helix_meta: Meta = .{ .description = "Expand selection to parent syntax node" };
+
+    pub fn shrink_selection_helix(_: *void, ctx: Ctx) Result {
+        try flow_selection(ctx, "shrink_selection");
+    }
+    pub const shrink_selection_helix_meta: Meta = .{ .description = "Shrink selection to previously expanded syntax node" };
+
+    pub fn select_prev_sibling_helix(_: *void, ctx: Ctx) Result {
+        try flow_selection(ctx, "select_prev_sibling");
+    }
+    pub const select_prev_sibling_helix_meta: Meta = .{ .description = "Select previous sibling node" };
+
+    pub fn select_next_sibling_helix(_: *void, ctx: Ctx) Result {
+        try flow_selection(ctx, "select_next_sibling");
+    }
+    pub const select_next_sibling_helix_meta: Meta = .{ .description = "Select next sibling node" };
+
+    pub fn extend_search_next(_: *void, ctx: Ctx) Result {
+        try extend_search(ctx, .forward);
+    }
+    pub const extend_search_next_meta: Meta = .{ .description = "Add next search match to selection" };
+
+    pub fn extend_search_prev(_: *void, ctx: Ctx) Result {
+        try extend_search(ctx, .backward);
+    }
+    pub const extend_search_prev_meta: Meta = .{ .description = "Add previous search match to selection" };
+
+    pub fn insert_mode(_: *void, ctx: Ctx) Result {
+        state().insert_entry = .insert;
+        try object_selection(ctx, insert_before_range);
+    }
+    pub const insert_mode_meta: Meta = .{ .description = "Insert before selection" };
+
+    pub fn append_mode(_: *void, ctx: Ctx) Result {
+        state().insert_entry = .append;
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const root = try ed.buf_root();
+        const end = buffer_end(root, ed.metrics);
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+            const sel = normalized(range_of(root, cursel, ed.metrics));
+            if (sel.empty() or !sel.end.eql(end)) continue;
+            const b = try ed.buf_for_update();
+            _, _, const root_ = try b.root.insert_chars(end.row, end.col, "\n", b.allocator, ed.metrics);
+            try ed.update_buf(root_, ctx.now);
+            break;
+        };
+        try object_selection(ctx, insert_after_range);
+    }
+    pub const append_mode_meta: Meta = .{ .description = "Append after selection" };
+
+    pub fn insert_at_line_start(_: *void, ctx: Ctx) Result {
+        state().insert_entry = .insert;
+        try line_motion(ctx, line_indent_target, .beam);
+    }
+    pub const insert_at_line_start_meta: Meta = .{ .description = "Insert at start of line" };
+
+    pub fn insert_at_line_end(_: *void, ctx: Ctx) Result {
+        state().insert_entry = .insert;
+        try line_motion(ctx, line_end_newline_target, .beam);
+    }
+    pub const insert_at_line_end_meta: Meta = .{ .description = "Insert at end of line" };
+
+    pub fn open_below(_: *void, ctx: Ctx) Result {
+        try open_line(ctx, .forward);
+    }
+    pub const open_below_meta: Meta = .{ .description = "Open new line below selection" };
+
+    pub fn open_above(_: *void, ctx: Ctx) Result {
+        try open_line(ctx, .backward);
+    }
+    pub const open_above_meta: Meta = .{ .description = "Open new line above selection" };
+
+    pub fn normal_mode(_: *void, ctx: Ctx) Result {
+        const entry = state().insert_entry;
+        state().insert_entry = .insert;
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        const root = try ed.buf_root();
+        for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
+            set_range(root, cursel, from_insert(root, range_of(root, cursel, ed.metrics), entry, ed.metrics), ed.metrics);
+        ed.collapse_cursors();
+        ed.clamp(ctx.now);
+    }
+    pub const normal_mode_meta: Meta = .{ .description = "Leave insert mode" };
+
+    pub fn insert_char(_: *void, ctx: Ctx) Result {
+        var text: []const u8 = undefined;
+        var insert_command: []const u8 = undefined;
+        if (!try ctx.args.match(.{ tp.extract(&text), tp.extract(&insert_command) }))
+            return error.InvalidInsertCharArgument;
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        if (!fits_beams(ed, try ed.buf_root())) return insert_at_heads(ed, text, ctx.now);
+        const name = try ed.allocator.dupe(u8, insert_command);
+        defer ed.allocator.free(name);
+        const chars = try ed.allocator.dupe(u8, text);
+        defer ed.allocator.free(chars);
+        try run_on_beams(ed, name, .fmt(.{chars}));
+    }
+    pub const insert_char_meta: Meta = .{ .arguments = &.{ .string, .string } };
+
+    pub fn insert_newline(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        if (fits_beams(ed, try ed.buf_root())) return run_on_beams(ed, "smart_insert_line", .empty());
+        try insert_at_heads(ed, "\n", ctx.now);
+    }
+    pub const insert_newline_meta: Meta = .{ .description = "Insert newline" };
+
+    pub fn smart_insert_pair_helix(_: *void, ctx: Ctx) Result {
+        try insert_pair(ctx, "smart_insert_pair", .open);
+    }
+    pub const smart_insert_pair_helix_meta: Meta = .{ .arguments = &.{ .string, .string } };
+
+    pub fn smart_insert_pair_close_helix(_: *void, ctx: Ctx) Result {
+        try insert_pair(ctx, "smart_insert_pair_close", .close);
+    }
+    pub const smart_insert_pair_close_helix_meta: Meta = .{ .arguments = &.{ .string, .string } };
+
+    pub fn insert_tab(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        var spaces: [16]u8 = @splat(' ');
+        try insert_at_heads(ed, if (ed.indent_mode == .tabs) "\t" else spaces[0..@min(ed.indent_size, spaces.len)], ctx.now);
+    }
+    pub const insert_tab_meta: Meta = .{ .description = "Insert indentation" };
+
+    pub fn delete_char_backward(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        if (fits_beams(ed, try ed.buf_root())) return run_on_beams(ed, "smart_delete_backward", .empty());
+        try delete_at_heads(ed, char_backward_region, .backward, ctx.now);
+    }
+    pub const delete_char_backward_meta: Meta = .{ .description = "Delete previous char" };
+
+    pub fn delete_char_forward(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        if (fits_beams(ed, try ed.buf_root())) return run_on_beams(ed, "delete_forward", .empty());
+        try delete_at_heads(ed, char_forward_region, .forward, ctx.now);
+    }
+    pub const delete_char_forward_meta: Meta = .{ .description = "Delete next char" };
+
+    pub fn delete_word_backward(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        try delete_at_heads(ed, word_backward_region, .backward, ctx.now);
+    }
+    pub const delete_word_backward_meta: Meta = .{ .description = "Delete previous word" };
+
+    pub fn delete_word_forward(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        try delete_at_heads(ed, word_forward_region, .forward, ctx.now);
+    }
+    pub const delete_word_forward_meta: Meta = .{ .description = "Delete next word" };
+
+    pub fn kill_to_line_start(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        try delete_at_heads(ed, line_start_region, .backward, ctx.now);
+    }
+    pub const kill_to_line_start_meta: Meta = .{ .description = "Delete till start of line" };
+
+    pub fn kill_to_line_end(_: *void, ctx: Ctx) Result {
+        const mv = tui.mainview() orelse return;
+        const ed = mv.get_active_editor() orelse return;
+        try delete_at_heads(ed, line_end_region, .forward, ctx.now);
+    }
+    pub const kill_to_line_end_meta: Meta = .{ .description = "Delete till end of line" };
 
     pub fn cut_forward_internal_inclusive(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
@@ -592,102 +1672,43 @@ const cmds_ = struct {
     }
     pub const cut_forward_internal_inclusive_meta: Meta = .{ .description = "Cut next character to internal clipboard (inclusive)" };
 
-    pub fn select_right_helix(_: *void, ctx: Ctx) Result {
-        const mv = tui.mainview() orelse return;
-        const ed = mv.get_active_editor() orelse return;
-        const root = try ed.buf_root();
-
-        var repeat: usize = 1;
-        _ = ctx.args.match(.{tp.extract(&repeat)}) catch false;
-        while (repeat > 0) : (repeat -= 1) {
-            for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-                const sel = enable_selection(cursel, root, ed.metrics);
-
-                // handling left to right transition
-                const sel_begin: i32 = @intCast(sel.begin.col);
-                const sel_end: i32 = @intCast(sel.end.col);
-                if ((sel_begin - sel_end) == 1 and sel.begin.row == sel.end.row) {
-                    try Editor.move_cursor_right(root, &sel.end, ed.metrics);
-                    sel.begin.col -= 1;
-                }
-
-                try Editor.move_cursor_right(root, &sel.end, ed.metrics);
-                cursel.cursor = sel.end;
-                check_selection(cursel, root, ed.metrics);
-            };
-        }
-        ed.clamp(ctx.now);
-    }
-    pub const select_right_helix_meta: Meta = .{ .description = "Select right", .arguments = &.{.integer} };
-
-    pub fn select_left_helix(_: *void, ctx: Ctx) Result {
-        const mv = tui.mainview() orelse return;
-        const ed = mv.get_active_editor() orelse return;
-        const root = try ed.buf_root();
-
-        var repeat: usize = 1;
-        _ = ctx.args.match(.{tp.extract(&repeat)}) catch false;
-        while (repeat > 0) : (repeat -= 1) {
-            for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-                if (cursel.selection == null) {
-                    cursel.selection = Selection.from_cursor(&cursel.cursor);
-                    try cursel.selection.?.begin.move_right(root, ed.metrics);
-                }
-                if (cursel.selection) |*sel| {
-                    try Editor.move_cursor_left(root, &sel.end, ed.metrics);
-                    cursel.cursor = sel.end;
-
-                    if (sel.begin.col == sel.end.col and sel.begin.row == sel.end.row) {
-                        try sel.begin.move_right(root, ed.metrics);
-                        try Editor.move_cursor_left(root, &sel.end, ed.metrics);
-                        cursel.cursor = sel.end;
-                    }
-                }
-
-                check_selection(cursel, root, ed.metrics);
-            };
-        }
-        ed.clamp(ctx.now);
-    }
-    pub const select_left_helix_meta: Meta = .{ .description = "Select left", .arguments = &.{.integer} };
-
     pub fn select_to_char_left_helix(_: *void, ctx: Ctx) Result {
-        try to_char_helix(ctx, &select_cursel_to_char_left_helix);
+        try find_char(ctx, .backward, .to, .move);
     }
     pub const select_to_char_left_helix_meta: Meta = .{ .description = "Select to char left" };
 
     pub fn select_till_char_left_helix(_: *void, ctx: Ctx) Result {
-        try to_char_helix(ctx, &select_cursel_till_char_left_helix);
+        try find_char(ctx, .backward, .till, .move);
     }
     pub const select_till_char_left_helix_meta: Meta = .{ .description = "Select until char left" };
 
     pub fn extend_to_char_left_helix(_: *void, ctx: Ctx) Result {
-        try to_char_helix(ctx, &extend_cursel_to_char_left_helix);
+        try find_char(ctx, .backward, .to, .extend);
     }
     pub const extend_to_char_left_helix_meta: Meta = .{ .description = "Extend Selection to char left" };
 
     pub fn extend_till_char_left_helix(_: *void, ctx: Ctx) Result {
-        try to_char_helix(ctx, &extend_cursel_till_char_left_helix);
+        try find_char(ctx, .backward, .till, .extend);
     }
     pub const extend_till_char_left_helix_meta: Meta = .{ .description = "Extend Selection until char left" };
 
     pub fn select_till_char_right_helix(_: *void, ctx: Ctx) Result {
-        try to_char_helix(ctx, &select_cursel_till_char_right_helix);
+        try find_char(ctx, .forward, .till, .move);
     }
     pub const select_till_char_right_helix_meta: Meta = .{ .description = "Select until char right" };
 
     pub fn select_to_char_right_helix(_: *void, ctx: Ctx) Result {
-        try to_char_helix(ctx, &select_cursel_to_char_right_helix);
+        try find_char(ctx, .forward, .to, .move);
     }
     pub const select_to_char_right_helix_meta: Meta = .{ .description = "Select to char right" };
 
     pub fn extend_till_char_right_helix(_: *void, ctx: Ctx) Result {
-        try to_char_helix(ctx, &extend_cursel_till_char_right_helix);
+        try find_char(ctx, .forward, .till, .extend);
     }
     pub const extend_till_char_right_helix_meta: Meta = .{ .description = "Extend Selection until char right" };
 
     pub fn extend_to_char_right_helix(_: *void, ctx: Ctx) Result {
-        try to_char_helix(ctx, &extend_cursel_to_char_right_helix);
+        try find_char(ctx, .forward, .to, .extend);
     }
     pub const extend_to_char_right_helix_meta: Meta = .{ .description = "Extend Selection to char right" };
 
@@ -941,40 +1962,6 @@ fn match_bracket(root: Buffer.Root, cursel: *CurSel, ctx: command.Context, metri
     }
 }
 
-fn move_to_word(ctx: command.Context, move: Editor.cursor_operator_const) command.Result {
-    const mv = tui.mainview() orelse return;
-    const ed = mv.get_active_editor() orelse return;
-    const root = try ed.buf_root();
-
-    // NOR mode moves n words selecting the last one
-    var repeat: usize = 0;
-    _ = ctx.args.match(.{tp.extract(&repeat)}) catch false;
-    if (repeat > 1) ed.with_cursors_const_repeat(root, move, .fmt(.{repeat - 1})) catch {};
-
-    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
-        cursel.selection = null;
-    };
-    ed.with_selections_const_repeat(root, move, .fmt(.{1})) catch {};
-    ed.clamp(ctx.now);
-}
-
-fn extend_to_word(ctx: command.Context, move: Editor.cursor_operator_const) command.Result {
-    const mv = tui.mainview() orelse return;
-    const ed = mv.get_active_editor() orelse return;
-    const root = try ed.buf_root();
-
-    ed.with_selections_const_repeat(root, move, ctx) catch {};
-    ed.clamp(ctx.now);
-}
-
-fn to_char_helix(ctx: command.Context, move: Editor.cursel_operator_mut_once_arg) command.Result {
-    const mv = tui.mainview() orelse return;
-    const ed = mv.get_active_editor() orelse return;
-    const root = ed.buf_root() catch return;
-    try ed.with_cursels_const_once_arg(root, move, ctx);
-    ed.clamp(ctx.now);
-}
-
 fn select_inner_word(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics) !void {
     if (!cursel.cursor.test_at(root, Editor.is_word_char, metrics)) return;
     var prev = cursel.cursor;
@@ -1089,180 +2076,6 @@ fn select_around_long_word(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.M
     cursel.*.cursor = next;
 }
 
-fn select_cursel_to_char_left_helix(root: Buffer.Root, cursel: *CurSel, ctx: command.Context, metrics: Buffer.Metrics) error{Stop}!void {
-    var moving_cursor: Cursor = cursel.*.cursor;
-    var begin = cursel.*.cursor;
-    move_cursor_to_char_left_beyond_eol(root, &moving_cursor, metrics, ctx) catch return;
-
-    // Character found, selecting
-    Editor.move_cursor_right(root, &begin, metrics) catch {
-        //At end of file, it's ok
-    };
-    moving_cursor.target = moving_cursor.col;
-    const sel = enable_selection(cursel, root, metrics);
-    sel.begin = begin;
-    sel.end = moving_cursor;
-    cursel.cursor = moving_cursor;
-}
-
-fn extend_cursel_to_char_left_helix(root: Buffer.Root, cursel: *CurSel, ctx: command.Context, metrics: Buffer.Metrics) error{Stop}!void {
-    var moving_cursor: Cursor = cursel.*.cursor;
-    const begin = if (cursel.*.selection) |sel| sel.end else cursel.*.cursor;
-    move_cursor_to_char_left_beyond_eol(root, &moving_cursor, metrics, ctx) catch return;
-
-    //Character found, selecting
-    moving_cursor.target = moving_cursor.col;
-    const sel = enable_selection(cursel, root, metrics);
-    if (sel.empty())
-        sel.begin = begin;
-    sel.end = moving_cursor;
-    cursel.cursor = moving_cursor;
-}
-
-fn select_cursel_till_char_left_helix(root: Buffer.Root, cursel: *CurSel, ctx: command.Context, metrics: Buffer.Metrics) error{Stop}!void {
-    var moving_cursor: Cursor = cursel.*.cursor;
-    var begin = cursel.*.cursor;
-    move_cursor_till_char_left_beyond_eol(root, &moving_cursor, metrics, ctx) catch return;
-
-    // Character found, selecting
-    Editor.move_cursor_right(root, &begin, metrics) catch {
-        //At end of file, it's ok
-    };
-    moving_cursor.target = moving_cursor.col;
-    const sel = enable_selection(cursel, root, metrics);
-    sel.begin = begin;
-    sel.end = moving_cursor;
-    cursel.cursor = moving_cursor;
-}
-
-fn extend_cursel_till_char_left_helix(root: Buffer.Root, cursel: *CurSel, ctx: command.Context, metrics: Buffer.Metrics) error{Stop}!void {
-    var moving_cursor: Cursor = cursel.*.cursor;
-    const begin = if (cursel.*.selection) |sel| sel.end else cursel.*.cursor;
-    move_cursor_till_char_left_beyond_eol(root, &moving_cursor, metrics, ctx) catch return;
-
-    //Character found, selecting
-    moving_cursor.target = moving_cursor.col;
-    const sel = enable_selection(cursel, root, metrics);
-    if (sel.empty())
-        sel.begin = begin;
-    sel.end = moving_cursor;
-    cursel.cursor = moving_cursor;
-}
-
-fn select_cursel_till_char_right_helix(root: Buffer.Root, cursel: *CurSel, ctx: command.Context, metrics: Buffer.Metrics) error{Stop}!void {
-    var moving_cursor: Cursor = cursel.*.cursor;
-    const begin = cursel.*.cursor;
-    move_cursor_to_char_right_beyond_eol(root, &moving_cursor, metrics, ctx) catch return;
-
-    //Character found, selecting
-    moving_cursor.target = moving_cursor.col;
-    const sel = enable_selection(cursel, root, metrics);
-    sel.begin = begin;
-    sel.end = moving_cursor;
-    cursel.cursor = moving_cursor;
-}
-
-fn extend_cursel_till_char_right_helix(root: Buffer.Root, cursel: *CurSel, ctx: command.Context, metrics: Buffer.Metrics) error{Stop}!void {
-    var moving_cursor: Cursor = cursel.*.cursor;
-    const begin = cursel.*.cursor;
-    move_cursor_to_char_right_beyond_eol(root, &moving_cursor, metrics, ctx) catch return;
-
-    //Character found, selecting
-    moving_cursor.target = moving_cursor.col;
-    const sel = enable_selection(cursel, root, metrics);
-    if (sel.empty())
-        sel.begin = begin;
-    sel.end = moving_cursor;
-    cursel.cursor = moving_cursor;
-}
-
-fn select_cursel_to_char_right_helix(root: Buffer.Root, cursel: *CurSel, ctx: command.Context, metrics: Buffer.Metrics) error{Stop}!void {
-    var moving_cursor: Cursor = cursel.*.cursor;
-    const begin = cursel.*.cursor;
-    move_cursor_to_char_right_beyond_eol(root, &moving_cursor, metrics, ctx) catch return;
-
-    //Character found, selecting
-    Editor.move_cursor_right(root, &moving_cursor, metrics) catch {
-        // We might be at end of file
-    };
-    moving_cursor.target = moving_cursor.col;
-    const sel = enable_selection(cursel, root, metrics);
-    sel.begin = begin;
-    sel.end = moving_cursor;
-    cursel.cursor = moving_cursor;
-}
-
-fn extend_cursel_to_char_right_helix(root: Buffer.Root, cursel: *CurSel, ctx: command.Context, metrics: Buffer.Metrics) error{Stop}!void {
-    var moving_cursor: Cursor = cursel.*.cursor;
-    const begin = cursel.*.cursor;
-    move_cursor_to_char_right_beyond_eol(root, &moving_cursor, metrics, ctx) catch return;
-
-    //Character found, selecting
-    Editor.move_cursor_right(root, &moving_cursor, metrics) catch {
-        // We might be at end of file
-    };
-    moving_cursor.target = moving_cursor.col;
-    const sel = enable_selection(cursel, root, metrics);
-    if (sel.empty())
-        sel.begin = begin;
-    sel.end = moving_cursor;
-    cursel.cursor = moving_cursor;
-}
-
-fn move_cursor_find_egc_beyond_eol(root: Buffer.Root, cursor: *Cursor, ctx: command.Context, metrics: Buffer.Metrics, move: find_char_function) error{Stop}!void {
-    move(root, cursor, metrics, ctx);
-}
-
-fn is_word_boundary_left_helix(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
-    if (Editor.is_whitespace_at_cursor(root, cursor, metrics)) return false;
-    var next = cursor.*;
-    next.move_left(root, metrics) catch return true;
-    if (Editor.is_whitespace_at_cursor(root, &next, metrics)) return true;
-    return Editor.is_non_word_char_at_cursor(root, cursor, metrics) != Editor.is_non_word_char_at_cursor(root, &next, metrics);
-}
-
-fn is_word_boundary_right_helix(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
-    if (Editor.is_whitespace_at_cursor(root, cursor, metrics)) return false;
-    var next = cursor.*;
-    next.move_right(root, metrics) catch return true;
-    if (Editor.is_whitespace_at_cursor(root, &next, metrics)) return true;
-    return Editor.is_non_word_char_at_cursor(root, cursor, metrics) != Editor.is_non_word_char_at_cursor(root, &next, metrics);
-}
-
-fn move_cursor_word_right_helix(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-    try cursor.move_right(root, metrics);
-    Editor.move_cursor_right_until(root, cursor, is_word_boundary_left_helix, metrics);
-}
-
-fn move_cursor_to_line_helix(root: Buffer.Root, cursor: *Cursor, ctx: command.Context, metrics: Buffer.Metrics) error{Stop}!void {
-    var line: usize = 0;
-    _ = ctx.args.match(.{tp.extract(&line)}) catch false;
-    try cursor.move_to(root, line -| 1, cursor.col, metrics);
-}
-
-fn move_cursor_word_left_helix(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-    try Editor.move_cursor_left(root, cursor, metrics);
-
-    // Consume " "
-    while (Editor.is_whitespace_at_cursor(root, cursor, metrics)) {
-        try Editor.move_cursor_left(root, cursor, metrics);
-    }
-
-    var next = cursor.*;
-    next.move_left(root, metrics) catch return;
-    var next_next = next;
-    next_next.move_left(root, metrics) catch return;
-
-    const cur = next.test_at(root, Editor.is_non_word_char, metrics);
-    const nxt = next_next.test_at(root, Editor.is_non_word_char, metrics);
-    if (cur != nxt) {
-        try Editor.move_cursor_left(root, cursor, metrics);
-        return;
-    } else {
-        try move_cursor_word_left_helix(root, cursor, metrics);
-    }
-}
-
 fn replace_cursel_with_character(ed: *Editor, root: Buffer.Root, cursel: *CurSel, allocator: Allocator, ctx: command.Context) error{Stop}!Buffer.Root {
     var egc: []const u8 = undefined;
     if (!(ctx.args.match(.{tp.extract(&egc)}) catch return error.Stop))
@@ -1343,89 +2156,6 @@ fn surround_add(root: Buffer.Root, sel: Selection, left: []const u8, right: []co
 }
 
 fn move_noop(_: Buffer.Root, _: *Cursor, _: Buffer.Metrics) error{Stop}!void {}
-
-fn move_cursor_word_right_end_helix(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-    try Editor.move_cursor_right(root, cursor, metrics);
-    Editor.move_cursor_right_until(root, cursor, is_word_boundary_right_helix, metrics);
-    try cursor.move_right(root, metrics);
-}
-
-fn move_cursor_to_char_left_beyond_eol(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics, ctx: command.Context) error{Stop}!void {
-    var egc: []const u8 = undefined;
-    if (!(ctx.args.match(.{tp.extract(&egc)}) catch return error.Stop))
-        return error.Stop;
-    var test_cursor = cursor.*;
-    try test_cursor.move_left(root, metrics);
-    while (true) {
-        const curr_egc, _, _ = root.egc_at(test_cursor.row, test_cursor.col, metrics) catch return error.Stop;
-        if (std.mem.eql(u8, curr_egc, egc)) {
-            cursor.row = test_cursor.row;
-            cursor.col = test_cursor.col;
-            cursor.target = cursor.col;
-            return;
-        }
-        test_cursor.move_left(root, metrics) catch return error.Stop;
-    }
-}
-
-fn move_cursor_to_char_right_beyond_eol(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics, ctx: command.Context) error{Stop}!void {
-    var egc: []const u8 = undefined;
-    if (!(ctx.args.match(.{tp.extract(&egc)}) catch return error.Stop))
-        return error.Stop;
-    var test_cursor = cursor.*;
-    while (true) {
-        const curr_egc, _, _ = root.egc_at(test_cursor.row, test_cursor.col, metrics) catch return error.Stop;
-        if (std.mem.eql(u8, curr_egc, egc)) {
-            cursor.row = test_cursor.row;
-            cursor.col = test_cursor.col;
-            cursor.target = cursor.col;
-            return;
-        }
-        test_cursor.move_right(root, metrics) catch return error.Stop;
-    }
-}
-
-fn move_cursor_till_char_left_beyond_eol(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics, ctx: command.Context) error{Stop}!void {
-    var egc: []const u8 = undefined;
-    if (!(ctx.args.match(.{tp.extract(&egc)}) catch return error.Stop))
-        return error.Stop;
-    var test_cursor = cursor;
-    try test_cursor.move_left(root, metrics);
-    var prev = test_cursor.*;
-    try prev.move_left(root, metrics);
-    while (true) {
-        const prev_egc, _, _ = root.egc_at(prev.row, prev.col, metrics) catch return error.Stop;
-        if (std.mem.eql(u8, prev_egc, egc)) {
-            cursor.row = test_cursor.row;
-            cursor.col = test_cursor.col;
-            cursor.target = cursor.col;
-            return;
-        }
-        test_cursor.move_left(root, metrics) catch return error.Stop;
-        prev.move_left(root, metrics) catch return error.Stop;
-    }
-}
-
-fn move_cursor_till_char_right_beyond_eol(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics, ctx: command.Context) error{Stop}!void {
-    var egc: []const u8 = undefined;
-    if (!(ctx.args.match(.{tp.extract(&egc)}) catch return error.Stop))
-        return error.Stop;
-    var test_cursor = cursor;
-    try test_cursor.move_right(root, metrics);
-    var next = test_cursor.*;
-    try next.move_right(root, metrics);
-    while (true) {
-        const next_egc, _, _ = root.egc_at(next.row, next.col, metrics) catch return error.Stop;
-        if (std.mem.eql(u8, next_egc, egc)) {
-            cursor.row = test_cursor.row;
-            cursor.col = test_cursor.col;
-            cursor.target = cursor.col;
-            return;
-        }
-        test_cursor.move_right(root, metrics) catch return error.Stop;
-        next.move_right(root, metrics) catch return error.Stop;
-    }
-}
 
 fn add_cursors_to_cursel_line_ends_helix(ed: *Editor, root: Buffer.Root, cursel: *CurSel) !void {
     const original_cursel = cursel.*;
@@ -1587,29 +2317,6 @@ fn is_long_word_boundary_left(root: Buffer.Root, cursor: *const Cursor, metrics:
     return curr_is_non_word != next_is_non_word;
 }
 
-fn move_cursor_long_word_left(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-    try Editor.move_cursor_left(root, cursor, metrics);
-
-    // Consume " "
-    while (Editor.is_whitespace_at_cursor(root, cursor, metrics)) {
-        try Editor.move_cursor_left(root, cursor, metrics);
-    }
-
-    var next = cursor.*;
-    next.move_left(root, metrics) catch return;
-    var next_next = next;
-    next_next.move_left(root, metrics) catch return;
-
-    const cur = next.test_at(root, is_not_whitespace_or_eol, metrics);
-    const nxt = next_next.test_at(root, is_not_whitespace_or_eol, metrics);
-    if (cur != nxt) {
-        try Editor.move_cursor_left(root, cursor, metrics);
-        return;
-    } else {
-        try move_cursor_long_word_left(root, cursor, metrics);
-    }
-}
-
 fn is_word_boundary_right(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
     if (Editor.is_whitespace_at_cursor(root, cursor, metrics)) return false;
     var next = cursor.*;
@@ -1621,11 +2328,6 @@ fn is_word_boundary_right(root: Buffer.Root, cursor: *const Cursor, metrics: Buf
     const curr_is_non_word = is_non_whitespace_or_eol_at_cursor(root, cursor, metrics);
     const next_is_non_word = is_non_whitespace_or_eol_at_cursor(root, &next, metrics);
     return curr_is_non_word != next_is_non_word;
-}
-
-fn move_cursor_long_word_right(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-    try cursor.move_right(root, metrics);
-    Editor.move_cursor_right_until(root, cursor, is_long_word_boundary_left, metrics);
 }
 
 fn is_long_word_boundary_right(root: Buffer.Root, cursor: *const Cursor, metrics: Buffer.Metrics) bool {
@@ -1641,14 +2343,7 @@ fn is_long_word_boundary_right(root: Buffer.Root, cursor: *const Cursor, metrics
     return curr_is_non_word != next_is_non_word;
 }
 
-fn move_cursor_long_word_right_end(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
-    // try Editor.move_cursor_right(root, cursor, metrics);
-    Editor.move_cursor_right_until(root, cursor, is_long_word_boundary_right, metrics);
-    try cursor.move_right(root, metrics);
-}
-
 const pasting_function = @TypeOf(insert_before);
-const find_char_function = @TypeOf(move_cursor_to_char_left_beyond_eol);
 
 fn paste_helix(ctx: command.Context, do_paste: pasting_function) command.Result {
     const mv = tui.mainview() orelse return;
@@ -1692,7 +2387,7 @@ fn paste_helix(ctx: command.Context, do_paste: pasting_function) command.Result 
 
 fn move_cursor_carriage_return(root: Buffer.Root, cursel: CurSel, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
     if (is_cursel_from_extend_line_below(cursel)) {
-        //The cursor is already beginning next line
+        cursor.* = normalized(cursel.selection.?).end;
         return;
     }
     if (!Editor.is_eol_right(root, cursor, metrics)) {
@@ -1736,16 +2431,6 @@ fn switch_to_lowercase_cursel(
 const private = @This();
 // exports for unittests
 pub const test_internal = struct {
-    pub const move_cursor_long_word_right = private.move_cursor_long_word_right;
-    pub const move_cursor_long_word_left = private.move_cursor_long_word_left;
-    pub const move_cursor_long_word_right_end = private.move_cursor_long_word_right_end;
-    pub const move_cursor_word_right_helix = private.move_cursor_word_right_helix;
-    pub const move_cursor_word_left_helix = private.move_cursor_word_left_helix;
-    pub const move_cursor_word_right_end_helix = private.move_cursor_word_right_end_helix;
-    pub const move_cursor_to_char_left_beyond_eol = private.move_cursor_to_char_left_beyond_eol;
-    pub const move_cursor_to_char_right_beyond_eol = private.move_cursor_to_char_right_beyond_eol;
-    pub const move_cursor_till_char_left_beyond_eol = private.move_cursor_till_char_left_beyond_eol;
-    pub const move_cursor_till_char_right_beyond_eol = private.move_cursor_till_char_right_beyond_eol;
     pub const insert_before = private.insert_before;
     pub const insert_replace_selection = private.insert_replace_selection;
     pub const insert_after = private.insert_after;
