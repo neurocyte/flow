@@ -16,16 +16,19 @@ const Commands = command.Collection(cmds);
 
 allocator: Allocator,
 commands: Commands = undefined,
+operation_command: []const u8,
 
 pub fn create(allocator: Allocator, ctx: command.Context) !struct { tui.Mode, tui.MiniMode } {
     var operation_command: []const u8 = undefined;
-    _ = ctx.args.match(.{tp.extract(&operation_command)}) catch return error.InvalidReplaceArgument;
+    if (!try ctx.args.match(.{tp.extract(&operation_command)})) return error.InvalidReplaceArgument;
 
     const self = try allocator.create(Self);
     errdefer allocator.destroy(self);
     self.* = .{
         .allocator = allocator,
+        .operation_command = try allocator.dupe(u8, operation_command),
     };
+    errdefer allocator.free(self.operation_command);
     try self.commands.init(self);
     errdefer self.commands.deinit();
     var mode = try keybind.mode("mini/replace", allocator, .{
@@ -37,6 +40,7 @@ pub fn create(allocator: Allocator, ctx: command.Context) !struct { tui.Mode, tu
 
 pub fn deinit(self: *Self) void {
     self.commands.deinit();
+    self.allocator.free(self.operation_command);
     self.allocator.destroy(self);
 }
 
@@ -48,9 +52,14 @@ pub fn receive(_: *Self, _: tp.pid_ref, _: tp.message) error{Exit}!bool {
     return false;
 }
 
-fn execute_operation(_: *Self, ctx: command.Context) command.Result {
-    try command.executeName("replace_with_character_helix", ctx);
+fn execute_operation(self: *Self, ctx: command.Context, replacement: []const u8) command.Result {
+    const allocator = self.allocator;
+    const operation_command = try allocator.dupe(u8, self.operation_command);
+    defer allocator.free(operation_command);
+    const replacement_ = try allocator.dupe(u8, replacement);
+    defer allocator.free(replacement_);
     try command.executeName("exit_mini_mode", .empty_from(ctx));
+    try command.executeName(operation_command, .fmt(.{replacement_}));
 }
 
 const cmds = struct {
@@ -68,7 +77,7 @@ const cmds = struct {
         var buf: [6]u8 = undefined;
         const bytes = input.ucs32_to_utf8(&[_]u32{code_point}, &buf) catch return error.InvalidReplaceCodePoint;
         log.logger("replace").print("replacement '{s}'", .{buf[0..bytes]});
-        return self.execute_operation(ctx);
+        return self.execute_operation(ctx, buf[0..bytes]);
     }
     pub const mini_mode_insert_code_point_meta: Meta = .{ .description = "🗘 Replace" };
 
@@ -77,7 +86,7 @@ const cmds = struct {
         if (!try ctx.args.match(.{tp.extract(&bytes)}))
             return error.InvalidReplaceInsertBytesArgument;
         log.logger("replace").print("replacement '{s}'", .{bytes});
-        return self.execute_operation(ctx);
+        return self.execute_operation(ctx, bytes);
     }
     pub const mini_mode_insert_bytes_meta: Meta = .{ .arguments = &.{.string} };
 
