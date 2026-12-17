@@ -105,7 +105,7 @@
             ["`", "to_lower"],
             ["alt+`", "to_upper"],
 
-            ["r", "replace"],
+            ["r", "replace", "replace_with_character_helix"],
             ["P", "paste_before"],
             ["R", "replace_with_yanked"],
             ["p", "paste_after"],
@@ -430,7 +430,7 @@
             ["N", "extend_search_prev"],
             ["*", "search_selection"],
 
-            ["r", "replace"],
+            [["r", "Replace with character"], ["enter_mode", "normal"], ["replace", "replace_with_character_helix"]],
             ["P", ["paste_before"], ["enter_mode", "normal"]],
             ["R", ["replace_with_yanked"], ["enter_mode", "normal"]],
             ["p", ["paste_after"], ["enter_mode", "normal"]],

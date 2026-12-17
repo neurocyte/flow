@@ -1134,10 +1134,41 @@ fn replace_with_values(ctx: command.Context) command.Result {
         const text = try repeated(ed.allocator, values[@min(i, values.len - 1)].text, count);
         defer ed.allocator.free(text);
         i += 1;
-        cursel.selection = normalized(sel);
-        root = try ed.delete_selection(root, cursel, b.allocator);
-        if (text.len > 0) root = try insert_range(ed, root, cursel, cursel.cursor, text, sel, b.allocator);
+        root = try replace_range(ed, root, cursel, sel, text, b.allocator);
     }
+    try ed.update_buf(root, ctx.now);
+    merge_ranges(ed);
+    ed.clamp(ctx.now);
+}
+
+fn replace_range(ed: *Editor, root: Buffer.Root, cursel: *CurSel, sel: Selection, text: []const u8, allocator: Allocator) !Buffer.Root {
+    cursel.selection = normalized(sel);
+    const root_ = try ed.delete_selection(root, cursel, allocator);
+    return if (text.len > 0) insert_range(ed, root_, cursel, cursel.cursor, text, sel, allocator) else root_;
+}
+
+fn grapheme_count(root: Buffer.Root, sel: Selection, metrics: Buffer.Metrics) usize {
+    const range = normalized(sel);
+    var pos = range.begin;
+    var count: usize = 0;
+    while (range.end.right_of(pos)) : (count += 1) pos = next_boundary(root, pos, metrics);
+    return count;
+}
+
+fn replace_with_character(ctx: command.Context) command.Result {
+    var char: []const u8 = undefined;
+    if (!try ctx.args.match(.{tp.extract(&char)})) return error.InvalidReplaceWithCharacterArgument;
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const sel = range_of(root, cursel, ed.metrics);
+        if (sel.empty()) continue;
+        const text = try repeated(ed.allocator, char, grapheme_count(root, sel, ed.metrics));
+        defer ed.allocator.free(text);
+        root = try replace_range(ed, root, cursel, sel, text, b.allocator);
+    };
     try ed.update_buf(root, ctx.now);
     merge_ranges(ed);
     ed.clamp(ctx.now);
@@ -1983,15 +2014,9 @@ const cmds_ = struct {
     pub const replace_with_yanked_meta: Meta = .{ .description = "Replace selection with yanked text", .arguments = &.{.integer} };
 
     pub fn replace_with_character_helix(_: *void, ctx: Ctx) Result {
-        const mv = tui.mainview() orelse return;
-        const ed = mv.get_active_editor() orelse return;
-        const b = try ed.buf_for_update();
-        const root = try ed.with_cursels_mut_once_arg(b.root, replace_cursel_with_character, b.allocator, ctx);
-        try ed.update_buf(root, ctx.now);
-        ed.clamp(ctx.now);
-        ed.need_render();
+        try replace_with_character(ctx);
     }
-    pub const replace_with_character_helix_meta: Meta = .{ .description = "Replace with character" };
+    pub const replace_with_character_helix_meta: Meta = .{ .description = "Replace with character", .arguments = &.{.string} };
 
     pub fn keep_primary_selection(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
@@ -2288,33 +2313,6 @@ fn select_around_long_word(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.M
     sel.begin = prev;
     sel.end = next;
     cursel.*.cursor = next;
-}
-
-fn replace_cursel_with_character(ed: *Editor, root: Buffer.Root, cursel: *CurSel, allocator: Allocator, ctx: command.Context) error{Stop}!Buffer.Root {
-    var egc: []const u8 = undefined;
-    if (!(ctx.args.match(.{tp.extract(&egc)}) catch return error.Stop))
-        return error.Stop;
-
-    const saved = cursel.*;
-    defer cursel.* = saved;
-
-    const selection = enable_selection(cursel, root, ed.metrics);
-    selection.normalize();
-
-    var sel_length: usize = 1;
-    _ = root.get_range(selection.*, null, null, &sel_length, ed.metrics) catch return error.Stop;
-
-    var sfa_buf: [4096]u8 = undefined;
-    var sfa: std.heap.BufferFirstAllocator = .init(&sfa_buf, ed.allocator);
-    const sfa_allocator = sfa.allocator();
-
-    const total_length = sel_length * egc.len;
-    const replacement = sfa_allocator.alloc(u8, total_length) catch return error.Stop;
-    defer sfa_allocator.free(replacement);
-
-    for (0..sel_length) |i|
-        @memcpy(replacement[i * egc.len .. (i + 1) * egc.len], egc);
-    return insert_replace_selection(ed, root, cursel, replacement, allocator) catch return error.Stop;
 }
 
 fn find_open_close_pair(bracket: []const u8) struct { left: []const u8, right: []const u8 } {
