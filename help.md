@@ -410,6 +410,48 @@ an editor, but not to files in background tabs.
 
 To disable EditorConfig, set `enable_editorconfig false`.
 
+### Language server and formatter in .editorconfig
+
+A `.editorconfig` section can also replace these file type options for the
+files that it matches:
+
+- `language_server` is the command that starts the language server.
+- `language_server_settings` are the settings that flow sends to the server.
+- `language_id` is the language name that flow sends to the server.
+- `formatter` is the command that formats the file.
+
+Each value is one JSON value, as in the flow configuration.
+`language_server` and `formatter` take an array of strings, and `[]`
+disables them. `language_server_settings` takes a JSON object. `language_id`
+takes a JSON string. `unset` removes the value, so the file type value
+applies again.
+
+```ini
+[*.py]
+language_server = ["ruff", "server"]
+formatter = ["ruff", "format", "-"]
+
+[vendor/**.py]
+language_server = []
+```
+
+A value must be on one line. The parser removes the text from ` #` or ` ;`
+to the end of the line, also inside a JSON string.
+
+A `.editorconfig` value can run a program on your computer, so Flow asks you
+to confirm each `language_server`, `language_server_settings` and
+`formatter` value before it uses that value for the first time. `[]` and
+``{}` need no confirmation.
+
+Flow keeps the trusted values in the file `editorconfig_trusted` in the
+state directory, for example `~/.local/state/flow/editorconfig_trusted`.
+
+A changed `formatter` value applies immediately. A changed
+`language_server`, `language_server_settings` or `language_id` value applies
+in the next session. If a settings file for the server exists (see Settings
+under Language servers), flow uses that file and ignores
+`language_server_settings`.
+
 ## Shell integration
 
 A shell can mark its prompt, its command line and the output of each command
