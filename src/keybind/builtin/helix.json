@@ -101,9 +101,9 @@
             ["N", "search_prev_helix"],
             ["*", "search_selection"],
 
-            ["~", "switch_case"],
-            ["`", "to_lower"],
-            ["alt+`", "to_upper"],
+            ["~", "switch_case_helix"],
+            ["`", "switch_to_lowercase"],
+            ["alt+`", "switch_to_uppercase"],
 
             ["r", "replace", "replace_with_character_helix"],
             ["P", "paste_before"],
@@ -355,7 +355,7 @@
 
             ["alt+.", "repeat_last_motion"],
 
-            ["alt+`", "switch_to_uppercase"],
+            ["alt+`", ["switch_to_uppercase"], ["enter_mode", "normal"]],
 
             ["alt+d", ["delete_selection_noyank"], ["enter_mode", "normal"]],
             [["alt+c", "Change selection without yanking"], ["enter_mode", "insert"], ["change_selection_noyank"]],
@@ -401,7 +401,7 @@
             ["alt+|", "shell_pipe_to"],
             ["alt+!", "shell_append_output"],
 
-            ["~", "switch_case"],
+            ["~", ["switch_case_helix"], ["enter_mode", "normal"]],
 
             ["F", "move_to_char", "extend_to_char_left_helix"],
             ["T", "move_to_char", "extend_till_char_left_helix"],
@@ -465,7 +465,7 @@
             ["page_down", "extend_page_down"],
             ["%", "select_all_helix"],
 
-            ["`", "switch_to_lowercase"],
+            ["`", ["switch_to_lowercase"], ["enter_mode", "normal"]],
 
             ["home", "extend_to_line_start"],
             ["end", "extend_to_line_end"],

@@ -1174,6 +1174,28 @@ fn replace_with_character(ctx: command.Context) command.Result {
     ed.clamp(ctx.now);
 }
 
+const CaseTransform = *const fn (allocator: Allocator, text: []const u8) Buffer.unicode.TransformError![]u8;
+
+fn change_case(ctx: command.Context, transform: CaseTransform) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const sel = range_of(root, cursel, ed.metrics);
+        if (sel.empty()) continue;
+        const text = try Editor.copy_selection(root, normalized(sel), ed.allocator, ed.metrics);
+        defer ed.allocator.free(text);
+        const changed = try transform(ed.allocator, text);
+        defer ed.allocator.free(changed);
+        if (std.mem.eql(u8, text, changed)) continue;
+        root = try replace_range(ed, root, cursel, sel, changed, b.allocator);
+    };
+    try ed.update_buf(root, ctx.now);
+    merge_ranges(ed);
+    ed.clamp(ctx.now);
+}
+
 const Yank = enum { yank, no_yank };
 
 fn delete_ranges(ctx: command.Context, yank: Yank) command.Result {
@@ -2153,16 +2175,20 @@ const cmds_ = struct {
     }
     pub const add_next_match_helix_meta: Meta = .{};
 
+    pub fn switch_case_helix(_: *void, ctx: Ctx) Result {
+        try change_case(ctx, Buffer.unicode.toggle_case);
+    }
+    pub const switch_case_helix_meta: Meta = .{ .description = "Switch the case of each character" };
+
     pub fn switch_to_lowercase(_: *void, ctx: Ctx) Result {
-        const mv = tui.mainview() orelse return;
-        const ed = mv.get_active_editor() orelse return;
-        const b = try ed.buf_for_update();
-        const root = try ed.with_cursels_mut_once_arg(b.root, switch_to_lowercase_cursel, b.allocator, ctx);
-        try ed.update_buf(root, ctx.now);
-        ed.clamp(ctx.now);
-        ed.need_render();
+        try change_case(ctx, Buffer.unicode.to_lower);
     }
     pub const switch_to_lowercase_meta: Meta = .{ .description = "Switch to lowercase" };
+
+    pub fn switch_to_uppercase(_: *void, ctx: Ctx) Result {
+        try change_case(ctx, Buffer.unicode.to_upper);
+    }
+    pub const switch_to_uppercase_meta: Meta = .{ .description = "Switch to uppercase" };
 };
 
 fn match_bracket(root: Buffer.Root, cursel: *CurSel, ctx: command.Context, metrics: Buffer.Metrics) error{Stop}!void {
@@ -2500,29 +2526,6 @@ fn is_long_word_boundary_right(root: Buffer.Root, cursor: *const Cursor, metrics
     const curr_is_non_word = is_non_whitespace_or_eol_at_cursor(root, cursor, metrics);
     const next_is_non_word = is_non_whitespace_or_eol_at_cursor(root, &next, metrics);
     return curr_is_non_word != next_is_non_word;
-}
-
-fn switch_to_lowercase_cursel(
-    ed: *Editor,
-    root: Buffer.Root,
-    cursel: *CurSel,
-    allocator: Allocator,
-    _: command.Context,
-) error{Stop}!Buffer.Root {
-    const saved = cursel.*;
-    defer cursel.* = saved;
-
-    const selection = enable_selection(cursel, root, ed.metrics);
-
-    const ucased = blk: {
-        const selected_text = Editor.copy_selection(root, selection.*, allocator, ed.metrics) catch return error.Stop;
-        defer allocator.free(selected_text);
-
-        break :blk Buffer.unicode.to_lower(allocator, selected_text) catch return error.Stop;
-    };
-    defer allocator.free(ucased);
-
-    return insert_replace_selection(ed, root, cursel, ucased, allocator) catch return error.Stop;
 }
 
 const private = @This();
