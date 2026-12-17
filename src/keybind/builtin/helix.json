@@ -44,7 +44,7 @@
 
             ["alt+.", "repeat_last_motion"],
             ["alt+d", "delete_selection_noyank"],
-            ["alt+c", ["enter_mode", "insert"], ["change_selection_noyank"]],
+            [["alt+c", "Change selection without yanking"], ["enter_mode", "insert"], ["change_selection_noyank"]],
 
             ["alt+s", "split_selection_on_newline"],
             ["alt+-", "merge_selections"],
@@ -88,9 +88,9 @@
             ["t", "move_to_char", "select_till_char_right_helix"],
             ["f", "move_to_char", "select_to_char_right_helix"],
 
-            ["I", ["enter_mode", "insert"], ["insert_at_line_start"]],
-            ["A", ["enter_mode", "insert"], ["insert_at_line_end"]],
-            ["O", ["enter_mode", "insert"], ["open_above"]],
+            [["I", "Insert at start of line"], ["enter_mode", "insert"], ["insert_at_line_start"]],
+            [["A", "Insert at end of line"], ["enter_mode", "insert"], ["insert_at_line_end"]],
+            [["O", "Open new line above selection"], ["enter_mode", "insert"], ["open_above"]],
 
             ["C", "copy_selection_on_next_line"],
             ["alt+C", "copy_selection_on_prev_line"],
@@ -165,12 +165,12 @@
             ["g w", "goto_word"],
             ["g D", "goto_declaration"],
 
-            ["i", ["enter_mode", "insert"], ["insert_mode"]],
-            ["a", ["enter_mode", "insert"], ["append_mode"]],
-            ["o", ["enter_mode", "insert"], ["open_below"]],
+            [["i", "Insert before selection"], ["enter_mode", "insert"], ["insert_mode"]],
+            [["a", "Append after selection"], ["enter_mode", "insert"], ["append_mode"]],
+            [["o", "Open new line below selection"], ["enter_mode", "insert"], ["open_below"]],
 
             ["d", "delete_selection"],
-            ["c", ["enter_mode", "insert"], ["change_selection"]],
+            [["c", "Change selection"], ["enter_mode", "insert"], ["change_selection"]],
 
             ["s", "select_regex"],
             [";", "collapse_selections"],
@@ -358,7 +358,7 @@
             ["alt+`", "switch_to_uppercase"],
 
             ["alt+d", ["delete_selection_noyank"], ["enter_mode", "normal"]],
-            ["alt+c", ["enter_mode", "insert"], ["change_selection_noyank"]],
+            [["alt+c", "Change selection without yanking"], ["enter_mode", "insert"], ["change_selection_noyank"]],
 
             ["alt+s", "split_selection_on_newline"],
             ["alt+-", "merge_selections"],
@@ -416,10 +416,10 @@
 
             ["G", "extend_to_line_helix"],
 
-            ["I", ["enter_mode", "insert"], ["insert_at_line_start"]],
-            ["A", ["enter_mode", "insert"], ["insert_at_line_end"]],
+            [["I", "Insert at start of line"], ["enter_mode", "insert"], ["insert_at_line_start"]],
+            [["A", "Insert at end of line"], ["enter_mode", "insert"], ["insert_at_line_end"]],
 
-            ["O", ["enter_mode", "insert"], ["open_above"]],
+            [["O", "Open new line above selection"], ["enter_mode", "insert"], ["open_above"]],
 
             ["S", "split_selection"],
 
@@ -493,12 +493,12 @@
             ["g w", "goto_word"],
             ["g D", "goto_declaration"],
 
-            ["i", ["enter_mode", "insert"], ["insert_mode"]],
-            ["a", ["enter_mode", "insert"], ["append_mode"]],
-            ["o", ["enter_mode", "insert"], ["open_below"]],
+            [["i", "Insert before selection"], ["enter_mode", "insert"], ["insert_mode"]],
+            [["a", "Append after selection"], ["enter_mode", "insert"], ["append_mode"]],
+            [["o", "Open new line below selection"], ["enter_mode", "insert"], ["open_below"]],
 
             ["d", ["delete_selection"], ["enter_mode", "normal"]],
-            ["c", ["enter_mode", "insert"], ["change_selection"]],
+            [["c", "Change selection"], ["enter_mode", "insert"], ["change_selection"]],
 
             ["s", "select_regex"],
             [";", "collapse_selections"],
