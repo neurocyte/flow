@@ -100,6 +100,7 @@ const Handler = struct {
             .line_numbers = self.bindings.line_numbers,
             .cursor_shape = self.bindings.cursor_shape,
             .mouse = self.bindings.mouse,
+            .focus_selection = self.bindings.focus_selection,
             .init_command = self.bindings.init_command,
             .deinit_command = self.bindings.deinit_command,
             .insert_command = try allocator.dupe(u8, insert_command),
@@ -124,6 +125,7 @@ const Handler = struct {
         mode_.line_numbers = self.bindings.line_numbers;
         mode_.cursor_shape = self.bindings.cursor_shape;
         mode_.mouse = self.bindings.mouse;
+        mode_.focus_selection = self.bindings.focus_selection;
         mode_.init_command = self.bindings.init_command;
         mode_.deinit_command = self.bindings.deinit_command;
         if (mode_.init_command) |init_command| init_command.execute_const();
@@ -154,6 +156,7 @@ pub const Mode = struct {
     bindings: *const BindingSet,
     cursor_shape: ?CursorShape = null,
     mouse: MouseCommands = .{},
+    focus_selection: ?[]const u8 = null,
     init_command: ?Command = null,
     deinit_command: ?Command = null,
     initialized: bool = false,
@@ -193,6 +196,7 @@ pub const Mode = struct {
         self.line_numbers = .inherit;
         self.cursor_shape = null;
         self.mouse = .{};
+        self.focus_selection = null;
         self.init_command = null;
         self.deinit_command = null;
         self.initialized = false;
@@ -895,6 +899,7 @@ const BindingSet = struct {
     line_numbers: LineNumbers = .inherit,
     cursor_shape: ?CursorShape = null,
     mouse: MouseCommands = .{},
+    focus_selection: ?[]const u8 = null,
     insert_command: []const u8 = "",
     hints_cache: *HintsCache,
     init_command: ?Command = null,
@@ -938,6 +943,7 @@ const BindingSet = struct {
             mouse_double_click: ?[]const u8 = null,
             mouse_triple_click: ?[]const u8 = null,
             mouse_drag: ?[]const u8 = null,
+            focus_selection: ?[]const u8 = null,
         };
         const parsed = try std.json.parseFromValue(JsonConfig, allocator, mode_bindings, .{
             .ignore_unknown_fields = true,
@@ -955,6 +961,9 @@ const BindingSet = struct {
                 try allocator.dupe(u8, name)
             else if (inh) |f| @field(f.mouse, field) else null;
         }
+        self.focus_selection = if (parsed.value.focus_selection) |name|
+            try allocator.dupe(u8, name)
+        else if (inh) |f| f.focus_selection else null;
         if (parsed.value.init_command) |cmd|
             self.init_command = try Command.load(allocator, cmd)
         else if (inh) |f| {
@@ -1198,6 +1207,7 @@ const BindingSet = struct {
         self.line_numbers = fallback.line_numbers;
         self.cursor_shape = fallback.cursor_shape;
         self.mouse = fallback.mouse;
+        self.focus_selection = fallback.focus_selection;
         self.init_command = fallback.init_command;
         self.deinit_command = fallback.deinit_command;
         for (fallback.press.items) |binding| try self.press.append(allocator, binding);

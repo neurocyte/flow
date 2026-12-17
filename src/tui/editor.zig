@@ -2971,6 +2971,12 @@ pub const Editor = struct {
         try self.send_editor_cursel_msg("jump_source", self.get_primary());
     }
 
+    fn focus_selection(self: *Self) !void {
+        if (self.get_primary().selection == null) return;
+        const name = tui.get_focus_selection_command() orelse return;
+        try command.executeName(name, .empty());
+    }
+
     pub fn send_editor_jump_destination(self: *Self) !void {
         try self.send_editor_cursel_msg("jump_destination", self.get_primary());
     }
@@ -8012,6 +8018,7 @@ pub const Editor = struct {
             try self.repeat_last_find(null, ctx);
         }
         try self.move_cursor_next_match(ctx);
+        try self.focus_selection();
         try self.send_editor_jump_destination();
     }
     pub const goto_next_match_meta: Meta = .{ .description = "Go to next highlighted match" };
@@ -8046,6 +8053,7 @@ pub const Editor = struct {
             }
         }
         try self.move_cursor_prev_match(ctx);
+        try self.focus_selection();
         try self.send_editor_jump_destination();
     }
     pub const goto_prev_match_meta: Meta = .{ .description = "Go to previous highlighted match" };
@@ -8265,7 +8273,10 @@ pub const Editor = struct {
             dest.col -| 1,
             self.metrics,
         );
-        if (have_sel) primary.selection = sel;
+        if (have_sel) {
+            primary.selection = sel;
+            try self.focus_selection();
+        }
         if (self.view.is_visible(&primary.cursor))
             self.clamp(ctx.now)
         else

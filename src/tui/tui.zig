@@ -4269,6 +4269,13 @@ pub fn get_mouse_commands() keybind.MouseCommands {
     return .{};
 }
 
+pub fn get_focus_selection_command() ?[]const u8 {
+    const self = current();
+    if (self.input_mode_outer_) |*mode| return mode.focus_selection;
+    if (self.input_mode_) |*mode| return mode.focus_selection;
+    return null;
+}
+
 pub fn message(comptime fmt: anytype, args: anytype) void {
     var buf: [256]u8 = undefined;
     tp.self_pid().send(.{ "message", std.fmt.bufPrint(&buf, fmt, args) catch @panic("too large") }) catch {};
