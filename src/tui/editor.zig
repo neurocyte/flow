@@ -9493,23 +9493,35 @@ pub const Editor = struct {
         self.allocator.free(override.argv);
     }
 
-    fn editorconfig_formatter(self: *Self) ?[]const []const u8 {
-        const map = buffer_lsp.editorconfig_values(self.buffer orelse return null) orelse return null;
-        const overrides = buffer_lsp.read_overrides(map) catch return null;
-        const argv = self.allocator.dupe(u8, (overrides.formatter orelse return null).bytes) catch return null;
+    fn editorconfig_formatter(self: *Self) union(enum) { none, asking, rejected, args: []const []const u8 } {
+        const buffer = self.buffer orelse return .none;
+        const map = buffer_lsp.editorconfig_values(buffer) orelse return .none;
+        const overrides = buffer_lsp.read_overrides(map) catch return .none;
+        const formatter = overrides.formatter orelse return .none;
+        switch (buffer_lsp.trust(buffer, "formatter", formatter)) {
+            .trusted => {},
+            .asking => return .asking,
+            .rejected => return .rejected,
+        }
+        const argv = self.allocator.dupe(u8, formatter.bytes) catch return .rejected;
         const args = buffer_lsp.argv_alloc(self.allocator, .{ .bytes = argv }) catch {
             self.allocator.free(argv);
-            return null;
+            return .rejected;
         };
         self.formatter_override = .{ .argv = argv, .args = args };
-        return args;
+        return .{ .args = args };
     }
 
     fn get_formatter(self: *Self) ?[]const []const u8 {
         if (self.checked_formatter) return self.formatter;
         self.reset_formatter();
+        const formatter = switch (self.editorconfig_formatter()) {
+            .none => if (self.file_type) |file_type| file_type.formatter else null,
+            .asking => return null,
+            .rejected => null,
+            .args => |args| args,
+        };
         self.checked_formatter = true;
-        const formatter = self.editorconfig_formatter() orelse if (self.file_type) |file_type| file_type.formatter else null;
         if (formatter) |fmtr| if (fmtr.len > 0) if (bin_path.can_execute(self.allocator, fmtr[0])) {
             self.formatter = fmtr;
             return fmtr;

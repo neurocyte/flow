@@ -27,6 +27,38 @@ pub fn editorconfig_values(buffer: *Buffer) ?cbor.Raw {
     return tui.get_editorconfig_values(buffer_manager.get_shown_path(buffer) orelse return null);
 }
 
+const TrustState = tui.EditorConfigTrust.State;
+
+pub fn trust(buffer: *Buffer, key: []const u8, value: cbor.Raw) TrustState {
+    if (is_empty(value)) return .trusted;
+    const buffer_manager = tui.get_buffer_manager() orelse return .rejected;
+    const abs_path = buffer_manager.get_shown_path(buffer) orelse return .rejected;
+    return tui.editorconfig_trust().check(key, value, abs_path) catch |e| {
+        std.log.err("editorconfig {s}: {t}", .{ key, e });
+        return .rejected;
+    };
+}
+
+fn is_empty(value: cbor.Raw) bool {
+    var array = value.bytes;
+    if (cbor.decodeArrayHeader(&array)) |len| return len == 0 else |_| {}
+    var map = value.bytes;
+    if (cbor.decodeMapHeader(&map)) |len| return len == 0 else |_| {}
+    return false;
+}
+
+fn trust_overrides(buffer: *Buffer, overrides: Overrides) TrustState {
+    const server: TrustState = if (overrides.language_server) |argv| trust(buffer, "language_server", argv) else .trusted;
+    const settings: TrustState = if (overrides.language_server_settings) |json| blk: {
+        const cb = cbor.fromJsonAlloc(buffer.external_allocator, json) catch break :blk .rejected;
+        defer buffer.external_allocator.free(cb);
+        break :blk trust(buffer, "language_server_settings", .{ .bytes = cb });
+    } else .trusted;
+    if (server == .rejected or settings == .rejected) return .rejected;
+    if (server == .asking or settings == .asking) return .asking;
+    return .trusted;
+}
+
 fn waits_for_editorconfig(buffer: *Buffer) bool {
     if (!tui.config().enable_editorconfig) return false;
     const buffer_manager = tui.get_buffer_manager() orelse return false;
@@ -76,6 +108,14 @@ pub fn open(buffer: *Buffer) void {
         std.log.err("editorconfig values: {t}", .{e});
         break :blk .{};
     } else .{};
+    switch (trust_overrides(buffer, overrides)) {
+        .trusted => {},
+        .asking => {
+            buffer.lsp_state = .pending;
+            return;
+        },
+        .rejected => return,
+    }
     const allocator = buffer.external_allocator;
     const language_server_override = if (overrides.language_server) |argv| argv_alloc(allocator, argv) catch |e|
         return std.log.err("editorconfig language_server: {t}", .{e}) else null;

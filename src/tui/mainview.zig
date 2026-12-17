@@ -883,6 +883,42 @@ const cmds = struct {
     }
     pub const quit_without_saving_meta: Meta = .{ .description = "Quit without saving" };
 
+    pub fn editorconfig_confirm(self: *Self, ctx: Ctx) Result {
+        var abs_path: []const u8 = undefined;
+        if (!try ctx.args.match(.{tp.extract(&abs_path)}))
+            return;
+        const entry = tui.editorconfig_trust().asking orelse return;
+        const sep = std.mem.indexOfScalar(u8, entry, ' ') orelse return;
+        var message: std.Io.Writer.Allocating = .init(self.allocator);
+        defer message.deinit();
+        var home_buf: [std.fs.max_path_bytes]u8 = undefined;
+        try message.writer.print("Trust this {s} from .editorconfig?\n{s}\n\n", .{ entry[0..sep], project_manager.abbreviate_home(&home_buf, abs_path) });
+        try write_wrapped(&message.writer, entry[sep + 1 ..], 72, 8);
+        var trust: std.Io.Writer.Allocating = .init(self.allocator);
+        defer trust.deinit();
+        try cbor.writeValue(&trust.writer, .{ "cmd", "editorconfig_trust", .{entry} });
+        var reject: std.Io.Writer.Allocating = .init(self.allocator);
+        defer reject.deinit();
+        try cbor.writeValue(&reject.writer, .{ "cmd", "editorconfig_reject", .{entry} });
+        return tui.open_confirm(.{
+            .message = message.written(),
+            .choices = &.{.{ .label = "Trust and remember", .action = .{ .bytes = trust.written() }, .severity = .warning }},
+            .cancel_label = "Don't trust",
+            .on_cancel = .{ .bytes = reject.written() },
+        });
+    }
+    pub const editorconfig_confirm_meta: Meta = .{ .arguments = &.{.string} };
+
+    pub fn editorconfig_trust(self: *Self, ctx: Ctx) Result {
+        return self.editorconfig_answer(ctx, .trusted);
+    }
+    pub const editorconfig_trust_meta: Meta = .{ .arguments = &.{.string} };
+
+    pub fn editorconfig_reject(self: *Self, ctx: Ctx) Result {
+        return self.editorconfig_answer(ctx, .rejected);
+    }
+    pub const editorconfig_reject_meta: Meta = .{ .arguments = &.{.string} };
+
     pub fn save_session(self: *Self, _: Ctx) Result {
         const logger = log.logger("session");
         defer logger.deinit();
@@ -4298,6 +4334,35 @@ pub fn foreach_editor(self: *Self, func: ForEachEditorFunc) void {
         if (editor.dynamic_cast(ed.EditorWidget)) |p|
             func(&p.editor);
     }
+}
+
+fn editorconfig_answer(self: *Self, ctx: command.Context, state: tui.EditorConfigTrust.State) command.Result {
+    var entry: []const u8 = undefined;
+    if (!try ctx.args.match(.{tp.extract(&entry)}))
+        return;
+    try tui.editorconfig_trust().answer(entry, state);
+    const buffers = try self.buffer_manager.list_unordered(self.allocator);
+    defer self.allocator.free(buffers);
+    for (buffers) |buffer| buffer_lsp.open_pending(buffer);
+    tui.need_render(@src());
+}
+
+fn write_wrapped(writer: *std.Io.Writer, text: []const u8, columns: usize, max_lines: usize) std.Io.Writer.Error!void {
+    var lines: usize = 0;
+    var column: usize = 0;
+    var start: usize = 0;
+    var iter = std.unicode.Utf8View.initUnchecked(text).iterator();
+    while (iter.nextCodepointSlice()) |cp| {
+        if (column == columns) {
+            lines += 1;
+            if (lines == max_lines) return writer.print("{s}…", .{text[start .. iter.i - cp.len]});
+            try writer.print("{s}\n", .{text[start .. iter.i - cp.len]});
+            start = iter.i - cp.len;
+            column = 0;
+        }
+        column += 1;
+    }
+    try writer.writeAll(text[start..]);
 }
 
 pub fn editorconfig_update(self: *Self, abs_path: []const u8, map: cbor.Raw) void {

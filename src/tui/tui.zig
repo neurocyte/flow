@@ -75,6 +75,7 @@ config_: @import("config"),
 config_bufs: ?*std.heap.ArenaAllocator,
 session_tab_width: ?usize = null,
 editorconfig_values: std.StringHashMapUnmanaged(cbor.Raw) = .empty,
+editorconfig_trust_: EditorConfigTrust,
 highlight_columns_: []const u16,
 highlight_columns_configured: []const u16,
 frame_time: usize, // in microseconds
@@ -320,6 +321,7 @@ fn init(allocator: Allocator) InitError!*Self {
     // errdefer allocator.destroy(self);
     self.* = .{
         .allocator = allocator,
+        .editorconfig_trust_ = .init(allocator),
         .config_ = conf,
         .config_bufs = conf_bufs,
         .highlight_columns_ = if (conf.highlight_columns_enabled) conf.highlight_columns else &.{},
@@ -536,6 +538,7 @@ fn deinit(self: *Self) void {
     if (self.mainview_) |*mv| mv.deinit(self.allocator);
     self.clear_editorconfig_values();
     self.editorconfig_values.deinit(self.allocator);
+    self.editorconfig_trust_.deinit();
     var render_blocks = self.render_blocks.valueIterator();
     while (render_blocks.next()) |t| {
         t.cancel() catch {};
@@ -1835,6 +1838,12 @@ fn editorconfig_update(self: *Self, abs_path: []const u8, map: cbor.Raw) void {
     gop.value_ptr.* = owned;
     if (mainview()) |mv| mv.editorconfig_update(abs_path, owned);
     need_render(@src());
+}
+
+pub const EditorConfigTrust = @import("editorconfig_trust.zig");
+
+pub fn editorconfig_trust() *EditorConfigTrust {
+    return &current().editorconfig_trust_;
 }
 
 pub fn get_editorconfig_values(abs_path: []const u8) ?cbor.Raw {
