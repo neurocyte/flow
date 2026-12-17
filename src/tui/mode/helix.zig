@@ -47,6 +47,185 @@ fn check_selection(cursel: *CurSel, root: Buffer.Root, metrics: Buffer.Metrics) 
     cursel.check_selection();
 }
 
+// Helix calls a selection a range, with an anchor and a head. They map to
+// Selection.begin (anchor) and Selection.end (head). Both are positions
+// between characters, so a range is end-exclusive as in flow.
+//
+// A cursor in helix form keeps two rules that flow does not:
+// - the range covers at least one grapheme, except at the end of the buffer.
+//   In flow an empty selection means no selection.
+// - cursel.cursor is on the cursor character: the grapheme before the head
+//   of a forward range, or the head of a reversed range. In flow the cursor
+//   is at the head.
+// range_of reads a range in helix form from any cursor, and set_range writes
+// one. Helix commands go through these two functions only.
+const Movement = enum { move, extend };
+
+const InsertEntry = enum { insert, append };
+
+fn is_forward(sel: Selection) bool {
+    return sel.end.right_of(sel.begin);
+}
+
+fn normalized(sel: Selection) Selection {
+    var sel_ = sel;
+    sel_.normalize();
+    return sel_;
+}
+
+fn reversed(sel: Selection) Selection {
+    var sel_ = sel;
+    sel_.reverse();
+    return sel_;
+}
+
+fn next_boundary(root: Buffer.Root, pos: Cursor, metrics: Buffer.Metrics) Cursor {
+    var next = pos;
+    next.move_right(root, metrics) catch {};
+    return next;
+}
+
+fn prev_boundary(root: Buffer.Root, pos: Cursor, metrics: Buffer.Metrics) Cursor {
+    var prev = pos;
+    prev.move_left(root, metrics) catch {};
+    return prev;
+}
+
+fn min_width_1(root: Buffer.Root, sel: Selection, metrics: Buffer.Metrics) Selection {
+    if (!sel.empty()) return sel;
+    return .{ .begin = sel.begin, .end = next_boundary(root, sel.begin, metrics) };
+}
+
+fn range_of(root: Buffer.Root, cursel: *const CurSel, metrics: Buffer.Metrics) Selection {
+    if (cursel.selection) |sel| if (!sel.empty()) return sel;
+    return min_width_1(root, .from_cursor(&cursel.cursor), metrics);
+}
+
+fn cursor_char(root: Buffer.Root, sel: Selection, metrics: Buffer.Metrics) Cursor {
+    return if (is_forward(sel)) prev_boundary(root, sel.end, metrics) else sel.end;
+}
+
+fn set_range(root: Buffer.Root, cursel: *CurSel, sel: Selection, metrics: Buffer.Metrics) void {
+    const sel_ = min_width_1(root, sel, metrics);
+    cursel.selection = sel_;
+    cursel.cursor = cursor_char(root, sel_, metrics);
+    cursel.cursor.target = cursel.cursor.col;
+}
+
+fn put_cursor(root: Buffer.Root, sel: Selection, pos: Cursor, movement: Movement, metrics: Buffer.Metrics) Selection {
+    if (movement == .move) return .from_cursor(&pos);
+    const anchor = if (!sel.begin.right_of(sel.end) and sel.begin.right_of(pos))
+        next_boundary(root, sel.begin, metrics)
+    else if (sel.begin.right_of(sel.end) and !sel.begin.right_of(pos))
+        prev_boundary(root, sel.begin, metrics)
+    else
+        sel.begin;
+    return if (anchor.right_of(pos))
+        .{ .begin = anchor, .end = pos }
+    else
+        .{ .begin = anchor, .end = next_boundary(root, pos, metrics) };
+}
+
+fn collapse(root: Buffer.Root, sel: Selection, metrics: Buffer.Metrics) Selection {
+    const pos = cursor_char(root, sel, metrics);
+    return .from_cursor(&pos);
+}
+
+fn to_insert_before(sel: Selection) Selection {
+    return reversed(normalized(sel));
+}
+
+fn to_insert_after(root: Buffer.Root, sel: Selection, metrics: Buffer.Metrics) Selection {
+    const sel_ = normalized(sel);
+    return .{ .begin = sel_.begin, .end = next_boundary(root, sel_.end, metrics) };
+}
+
+fn from_insert(root: Buffer.Root, sel: Selection, entry: InsertEntry, metrics: Buffer.Metrics) Selection {
+    if (entry != .append) return sel;
+    const sel_ = normalized(sel);
+    const end = if (is_forward(sel)) prev_boundary(root, sel_.end, metrics) else sel_.end;
+    return .{ .begin = sel_.begin, .end = end };
+}
+
+fn repeat_of(ctx: command.Context) usize {
+    var repeat: usize = 1;
+    _ = ctx.args.match(.{tp.extract(&repeat)}) catch false;
+    return @max(repeat, 1);
+}
+
+fn char_motion(ctx: command.Context, motion: Editor.cursor_operator_const, movement: Movement) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    const repeat = repeat_of(ctx);
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const sel = range_of(root, cursel, ed.metrics);
+        var pos = cursor_char(root, sel, ed.metrics);
+        if (pos.eql(cursel.cursor)) pos.target = cursel.cursor.target;
+        for (0..repeat) |_| motion(root, &pos, ed.metrics) catch break;
+        set_range(root, cursel, put_cursor(root, sel, pos, movement, ed.metrics), ed.metrics);
+        cursel.cursor.target = pos.target;
+    };
+    ed.collapse_cursors();
+    ed.clamp(ctx.now);
+}
+
+const SelectionMotion = *const fn (root: Buffer.Root, sel: Selection, metrics: Buffer.Metrics) error{Stop}!Selection;
+
+fn range_motion(ctx: command.Context, motion: SelectionMotion, movement: Movement) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    const repeat = repeat_of(ctx);
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const sel = range_of(root, cursel, ed.metrics);
+        var moved = sel;
+        for (0..repeat) |_| moved = motion(root, moved, ed.metrics) catch break;
+        set_range(root, cursel, switch (movement) {
+            .move => moved,
+            .extend => put_cursor(root, sel, cursor_char(root, moved, ed.metrics), .extend, ed.metrics),
+        }, ed.metrics);
+    };
+    ed.collapse_cursors();
+    ed.clamp(ctx.now);
+}
+
+fn object_selection(ctx: command.Context, object: SelectionMotion) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const root = try ed.buf_root();
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel|
+        set_range(root, cursel, try object(root, range_of(root, cursel, ed.metrics), ed.metrics), ed.metrics);
+    ed.collapse_cursors();
+    ed.clamp(ctx.now);
+}
+
+const SelectionEdit = *const fn (ed: *Editor, root: Buffer.Root, cursel: *CurSel, allocator: Allocator) error{Stop}!Buffer.Root;
+
+fn range_edit(ctx: command.Context, edit: SelectionEdit) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        root = try edit(ed, root, cursel, b.allocator);
+    };
+    try ed.update_buf(root, ctx.now);
+    ed.clamp(ctx.now);
+}
+
+fn flip_range(_: Buffer.Root, sel: Selection, _: Buffer.Metrics) error{Stop}!Selection {
+    return reversed(sel);
+}
+
+fn forward_range(_: Buffer.Root, sel: Selection, _: Buffer.Metrics) error{Stop}!Selection {
+    return normalized(sel);
+}
+
+fn collapse_range(root: Buffer.Root, sel: Selection, metrics: Buffer.Metrics) error{Stop}!Selection {
+    return collapse(root, sel, metrics);
+}
+
 const Commands = command.Collection(cmds_);
 const cmds_ = struct {
     pub const Target = void;
@@ -545,6 +724,21 @@ const cmds_ = struct {
         ed.get_primary().* = primary;
     }
     pub const keep_primary_selection_meta: Meta = .{};
+
+    pub fn flip_selections(_: *void, ctx: Ctx) Result {
+        try object_selection(ctx, flip_range);
+    }
+    pub const flip_selections_meta: Meta = .{ .description = "Flip selection cursor and anchor" };
+
+    pub fn ensure_selections_forward(_: *void, ctx: Ctx) Result {
+        try object_selection(ctx, forward_range);
+    }
+    pub const ensure_selections_forward_meta: Meta = .{ .description = "Ensure all selections face forward" };
+
+    pub fn collapse_selections(_: *void, ctx: Ctx) Result {
+        try object_selection(ctx, collapse_range);
+    }
+    pub const collapse_selections_meta: Meta = .{ .description = "Collapse selection onto a single cursor" };
 
     pub fn search_selection(_: *void, _: Ctx) Result {
         const mv = tui.mainview() orelse return;
@@ -1427,4 +1621,14 @@ pub const test_internal = struct {
     pub const insert_replace_selection = private.insert_replace_selection;
     pub const insert_after = private.insert_after;
     pub const surround_add = private.surround_add;
+    pub const to_insert_before = private.to_insert_before;
+    pub const Movement = private.Movement;
+    pub const InsertEntry = private.InsertEntry;
+    pub const range_of = private.range_of;
+    pub const cursor_char = private.cursor_char;
+    pub const set_range = private.set_range;
+    pub const put_cursor = private.put_cursor;
+    pub const collapse = private.collapse;
+    pub const to_insert_after = private.to_insert_after;
+    pub const from_insert = private.from_insert;
 };

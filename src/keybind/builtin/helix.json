@@ -46,6 +46,7 @@
             ["alt+_", "merge_consecutive_selections"],
 
             ["alt+;", "flip_selections"],
+            ["alt+:", "ensure_selections_forward"],
             ["alt+o", "expand_selection"],
             ["alt+up", "expand_selection"],
             ["alt+i", "shrink_selection"],
@@ -310,6 +311,7 @@
             ["alt+_", "merge_consecutive_selections"],
 
             ["alt+;", "flip_selections"],
+            ["alt+:", "ensure_selections_forward"],
             ["alt+o", "expand_selection"],
             ["alt+i", "shrink_selection"],
             ["alt+p", "select_prev_sibling"],
