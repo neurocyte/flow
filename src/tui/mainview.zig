@@ -4302,12 +4302,16 @@ pub fn foreach_editor(self: *Self, func: ForEachEditorFunc) void {
 
 pub fn editorconfig_update(self: *Self, abs_path: []const u8, map: cbor.Raw) void {
     const buffer = self.buffer_manager.get_shown_buffer(abs_path) orelse return;
+    buffer_lsp.open_pending(buffer);
     const editor = self.get_editor_for_buffer(buffer) orelse return;
     editor.apply_editorconfig_values(map) catch |e| std.log.err("editorconfig: {t}", .{e});
 }
 
 pub fn clear_editorconfig_values(self: *Self) void {
     self.foreach_editor(ed.Editor.clear_editorconfig_values);
+    const buffers = self.buffer_manager.list_unordered(self.allocator) catch return;
+    defer self.allocator.free(buffers);
+    for (buffers) |buffer| buffer_lsp.open_pending(buffer);
 }
 
 fn find_buffer(self: *Self, file_path: []const u8) ?*Buffer {
@@ -5609,7 +5613,7 @@ fn apply_file_operation(self: *Self, op: FileOperation, step: WorkspaceEditStep,
             for (buffers) |buffer| {
                 if (buffer == target) continue;
                 const new_path = renamed_path(&path_buf, buffer.get_file_path(), op.path, op.to_path) orelse continue;
-                const was_open = buffer.lsp_state == .open;
+                const was_open = buffer.lsp_state != .closed;
                 buffer_lsp.close(buffer);
                 self.buffer_manager.rename_buffer(buffer, new_path) catch |e|
                     return self.file_operation_failed(op.to_path, @errorName(e), reply);

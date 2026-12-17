@@ -400,6 +400,7 @@ pub const Editor = struct {
 
     checked_formatter: bool = false,
     formatter: ?[]const []const u8 = null,
+    formatter_override: ?struct { argv: []const u8, args: []const []const u8 } = null,
     enable_format_on_save: bool,
 
     restored_state: bool = false,
@@ -932,6 +933,7 @@ pub const Editor = struct {
         self.word_changes.deinit(self.allocator);
         self.word_deletions.deinit(self.allocator);
         self.clear_event_triggers();
+        self.reset_formatter();
         self.filter_deinit();
         if (self.syntax) |syn| syn.destroy();
         if (self.syntax_worker) |*worker| worker.deinit();
@@ -1171,8 +1173,7 @@ pub const Editor = struct {
                 else
                     file_type_config.guess_file_type(self.file_path, content);
             };
-            self.checked_formatter = false;
-            self.formatter = null;
+            self.reset_formatter();
 
             const syn = blk: {
                 const frame_ = tracy.initZone(@src(), .{ .name = "create" });
@@ -1239,6 +1240,7 @@ pub const Editor = struct {
         }
         if (self.indent_is_detected()) if (self.buffer) |b|
             self.detect_indent_mode(b.store_to_string_cached(b.root, b.file_eol_mode));
+        self.reset_formatter();
         self.refresh_tab_width();
         self.update_event() catch {};
         self.need_render();
@@ -9482,10 +9484,33 @@ pub const Editor = struct {
     }
     pub const select_meta: Meta = .{ .arguments = &.{ .integer, .integer, .integer, .integer } };
 
+    fn reset_formatter(self: *Self) void {
+        self.checked_formatter = false;
+        self.formatter = null;
+        const override = self.formatter_override orelse return;
+        self.formatter_override = null;
+        self.allocator.free(override.args);
+        self.allocator.free(override.argv);
+    }
+
+    fn editorconfig_formatter(self: *Self) ?[]const []const u8 {
+        const map = buffer_lsp.editorconfig_values(self.buffer orelse return null) orelse return null;
+        const overrides = buffer_lsp.read_overrides(map) catch return null;
+        const argv = self.allocator.dupe(u8, (overrides.formatter orelse return null).bytes) catch return null;
+        const args = buffer_lsp.argv_alloc(self.allocator, .{ .bytes = argv }) catch {
+            self.allocator.free(argv);
+            return null;
+        };
+        self.formatter_override = .{ .argv = argv, .args = args };
+        return args;
+    }
+
     fn get_formatter(self: *Self) ?[]const []const u8 {
         if (self.checked_formatter) return self.formatter;
+        self.reset_formatter();
         self.checked_formatter = true;
-        if (self.file_type) |file_type| if (file_type.formatter) |fmtr| if (fmtr.len > 0) if (bin_path.can_execute(self.allocator, fmtr[0])) {
+        const formatter = self.editorconfig_formatter() orelse if (self.file_type) |file_type| file_type.formatter else null;
+        if (formatter) |fmtr| if (fmtr.len > 0) if (bin_path.can_execute(self.allocator, fmtr[0])) {
             self.formatter = fmtr;
             return fmtr;
         } else {
@@ -9898,8 +9923,7 @@ pub const Editor = struct {
         const file_type_config_ = try file_type_config.get(file_type);
         if (self.buffer) |buffer| buffer_lsp.close(buffer);
         self.file_type = file_type_config_;
-        self.checked_formatter = false;
-        self.formatter = null;
+        self.reset_formatter();
 
         self.syntax = blk: {
             break :blk if (self.file_type) |ft|

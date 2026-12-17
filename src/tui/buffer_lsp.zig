@@ -1,7 +1,9 @@
 const std = @import("std");
+const cbor = @import("cbor");
 const Buffer = @import("Buffer");
 const project_manager = @import("project_manager");
 const file_type_config = @import("file_type_config");
+const tui = @import("tui.zig");
 
 pub fn file_type(buffer: *Buffer) ?file_type_config {
     if (buffer.file_type_name) |name| return file_type_config.get(name) catch null;
@@ -13,9 +15,74 @@ pub fn file_type(buffer: *Buffer) ?file_type_config {
     return ft;
 }
 
+pub const Overrides = struct {
+    language_server: ?cbor.Raw = null,
+    language_server_settings: ?[]const u8 = null,
+    language_id: ?[]const u8 = null,
+    formatter: ?cbor.Raw = null,
+};
+
+pub fn editorconfig_values(buffer: *Buffer) ?cbor.Raw {
+    const buffer_manager = tui.get_buffer_manager() orelse return null;
+    return tui.get_editorconfig_values(buffer_manager.get_shown_path(buffer) orelse return null);
+}
+
+fn waits_for_editorconfig(buffer: *Buffer) bool {
+    if (!tui.config().enable_editorconfig) return false;
+    const buffer_manager = tui.get_buffer_manager() orelse return false;
+    const abs_path = buffer_manager.get_shown_path(buffer) orelse return false;
+    return tui.get_editorconfig_values(abs_path) == null;
+}
+
+pub fn read_overrides(map: cbor.Raw) cbor.Error!Overrides {
+    const info = @typeInfo(Overrides);
+    var o: Overrides = .{};
+    var iter = map.bytes;
+    var len = try cbor.decodeMapHeader(&iter);
+    while (len > 0) : (len -= 1) {
+        var key: []const u8 = undefined;
+        if (!try cbor.matchString(&iter, &key)) return error.InvalidMapType;
+        var value: cbor.Raw = undefined;
+        if (!try cbor.matchValue(&iter, cbor.extract(&value))) return error.InvalidMapType;
+        if (cbor.isNull(value.bytes)) continue;
+        inline for (info.@"struct".field_names, info.@"struct".field_types) |name, T| if (std.mem.eql(u8, key, name)) {
+            var typed: @typeInfo(T).optional.child = undefined;
+            if (cbor.matchValue(&value.bytes, cbor.extract(&typed)) catch false)
+                @field(o, name) = typed;
+        };
+    }
+    return o;
+}
+
+/// The strings point into argv.
+pub fn argv_alloc(allocator: std.mem.Allocator, argv: cbor.Raw) (cbor.Error || error{OutOfMemory})![]const []const u8 {
+    var iter = argv.bytes;
+    const len = try cbor.decodeArrayHeader(&iter);
+    const args = try allocator.alloc([]const u8, len);
+    errdefer allocator.free(args);
+    for (args) |*arg| if (!try cbor.matchString(&iter, arg)) return error.InvalidArrayType;
+    return args;
+}
+
 pub fn open(buffer: *Buffer) void {
     if (buffer.lsp_state == .open or buffer.ephemeral == .generated) return;
-    const ft = file_type(buffer) orelse return;
+    if (waits_for_editorconfig(buffer)) {
+        buffer.lsp_state = .pending;
+        return;
+    }
+    buffer.lsp_state = .closed;
+    var ft = file_type(buffer) orelse return;
+    const overrides: Overrides = if (editorconfig_values(buffer)) |map| read_overrides(map) catch |e| blk: {
+        std.log.err("editorconfig values: {t}", .{e});
+        break :blk .{};
+    } else .{};
+    const allocator = buffer.external_allocator;
+    const language_server_override = if (overrides.language_server) |argv| argv_alloc(allocator, argv) catch |e|
+        return std.log.err("editorconfig language_server: {t}", .{e}) else null;
+    defer if (language_server_override) |argv| allocator.free(argv);
+    if (language_server_override) |argv| ft.language_server = argv;
+    if (overrides.language_server_settings) |settings| ft.language_server_settings = settings;
+    if (overrides.language_id) |language_id| ft.language_id = language_id;
     const language_server = ft.language_server orelse return;
     if (language_server.len == 0) return;
     const content = buffer.store_to_string_cached(buffer.root, buffer.file_eol_mode);
@@ -25,7 +92,12 @@ pub fn open(buffer: *Buffer) void {
     buffer.lsp_root = buffer.root;
 }
 
+pub fn open_pending(buffer: *Buffer) void {
+    if (buffer.lsp_state == .pending) open(buffer);
+}
+
 pub fn close(buffer: *Buffer) void {
+    if (buffer.lsp_state == .pending) buffer.lsp_state = .closed;
     if (buffer.lsp_state != .open) return;
     buffer.lsp_state = .closed;
     buffer.lsp_root = null;
