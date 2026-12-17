@@ -28,6 +28,10 @@ const Property = enum {
     end_of_line,
     trim_trailing_whitespace,
     insert_final_newline,
+    language_server,
+    language_server_settings,
+    language_id,
+    formatter,
     const count = std.meta.tags(Property).len;
 };
 
@@ -54,6 +58,10 @@ const Values = struct {
     end_of_line: ?EndOfLine = null,
     trim_trailing_whitespace: ?bool = null,
     insert_final_newline: ?bool = null,
+    language_server: ?cbor.Raw = null,
+    language_server_settings: ?[]const u8 = null,
+    language_id: ?[]const u8 = null,
+    formatter: ?cbor.Raw = null,
 };
 
 /// The `.editorconfig` paths that apply, nearest first.
@@ -82,7 +90,7 @@ fn resolve_chain(a: std.mem.Allocator, file_path: []const u8, contents: []const 
         i -= 1;
         if (contents[i]) |content| try apply_file(a, content, dirs[i], path, &values);
     }
-    return resolve(&values);
+    return resolve(a, &values);
 }
 
 const file_name = ".editorconfig";
@@ -141,7 +149,7 @@ fn dir_chain(a: std.mem.Allocator, path: []const u8) error{OutOfMemory}!?[]const
     return @as(?[]const []const u8, try dirs.toOwnedSlice(a));
 }
 
-fn resolve(values: *const ValueList) ?Values {
+fn resolve(a: std.mem.Allocator, values: *const ValueList) ?Values {
     var v = values.*;
     if (v.get(.indent_style)) |style| {
         if (std.ascii.eqlIgnoreCase(style, "tab") and v.get(.indent_size) == null)
@@ -161,6 +169,10 @@ fn resolve(values: *const ValueList) ?Values {
         .end_of_line = enum_value(EndOfLine, v.get(.end_of_line)),
         .trim_trailing_whitespace = bool_value(v.get(.trim_trailing_whitespace)),
         .insert_final_newline = bool_value(v.get(.insert_final_newline)),
+        .language_server = argv_value(a, .language_server, v.get(.language_server)),
+        .language_server_settings = settings_value(a, v.get(.language_server_settings)),
+        .language_id = string_value(a, .language_id, v.get(.language_id)),
+        .formatter = argv_value(a, .formatter, v.get(.formatter)),
     };
     return if (std.meta.eql(result, Values{})) null else result;
 }
@@ -177,6 +189,55 @@ fn bool_value(value: ?[]const u8) ?bool {
 
 fn width_value(value: ?[]const u8) ?usize {
     return parse_width(value orelse return null);
+}
+
+fn json_value(a: std.mem.Allocator, p: Property, value: ?[]const u8) ?[]const u8 {
+    const v = value orelse return null;
+    if (std.ascii.eqlIgnoreCase(v, "unset")) return null;
+    return cbor.fromJsonAlloc(a, v) catch {
+        invalid(p, v);
+        return null;
+    };
+}
+
+fn invalid(p: Property, value: []const u8) void {
+    log.err("invalid {t} value: {s}", .{ p, value });
+}
+
+fn argv_value(a: std.mem.Allocator, p: Property, value: ?[]const u8) ?cbor.Raw {
+    const cb = json_value(a, p, value) orelse return null;
+    var iter = cb;
+    var len = cbor.decodeArrayHeader(&iter) catch {
+        invalid(p, value.?);
+        return null;
+    };
+    while (len > 0) : (len -= 1) {
+        var arg: []const u8 = undefined;
+        if (!(cbor.matchString(&iter, &arg) catch false)) {
+            invalid(p, value.?);
+            return null;
+        }
+    }
+    return .{ .bytes = cb };
+}
+
+fn string_value(a: std.mem.Allocator, p: Property, value: ?[]const u8) ?[]const u8 {
+    var iter = json_value(a, p, value) orelse return null;
+    var result: []const u8 = undefined;
+    if (!(cbor.matchString(&iter, &result) catch false) or result.len == 0) {
+        invalid(p, value.?);
+        return null;
+    }
+    return result;
+}
+
+fn settings_value(a: std.mem.Allocator, value: ?[]const u8) ?[]const u8 {
+    var iter = json_value(a, .language_server_settings, value) orelse return null;
+    _ = cbor.decodeMapHeader(&iter) catch {
+        invalid(.language_server_settings, value.?);
+        return null;
+    };
+    return value.?;
 }
 
 fn read_file(io: std.Io, a: std.mem.Allocator, path: []const u8) ?[]const u8 {
@@ -1131,6 +1192,42 @@ test "values of known properties are case-insensitive and unset removes them" {
     try std.testing.expectEqual(@as(?bool, true), s2.insert_final_newline);
 }
 
+test "language server and formatter overrides" {
+    var arena_impl = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_impl.deinit();
+    const a = arena_impl.allocator();
+    const windows = builtin.os.tag == .windows;
+    const content =
+        \\root = true
+        \\[*.py]
+        \\language_server = ["Ruff", "server"]
+        \\language_server_settings = {"ruff": {"lineLength": 100}}
+        \\language_id = "Python"
+        \\formatter = []
+        \\[vendor/*.py]
+        \\language_server = []
+        \\formatter = unset
+        \\
+    ;
+    const s1 = (try resolve_chain(a, if (windows) "C:\\proj\\x.py" else "/proj/x.py", &.{ content, null })).?;
+    var iter = s1.language_server.?.bytes;
+    var cmd: []const u8 = undefined;
+    var arg: []const u8 = undefined;
+    try std.testing.expect(try cbor.matchValue(&iter, .{ cbor.extract(&cmd), cbor.extract(&arg) }));
+    try std.testing.expectEqualStrings("Ruff", cmd);
+    try std.testing.expectEqualStrings("server", arg);
+    try std.testing.expectEqualStrings("{\"ruff\": {\"lineLength\": 100}}", s1.language_server_settings.?);
+    try std.testing.expectEqualStrings("Python", s1.language_id.?);
+    iter = s1.formatter.?.bytes;
+    try std.testing.expectEqual(@as(usize, 0), try cbor.decodeArrayHeader(&iter));
+
+    const s2 = (try resolve_chain(a, if (windows) "C:\\proj\\vendor\\x.py" else "/proj/vendor/x.py", &.{ null, content, null })).?;
+    iter = s2.language_server.?.bytes;
+    try std.testing.expectEqual(@as(usize, 0), try cbor.decodeArrayHeader(&iter));
+    try std.testing.expectEqual(@as(?cbor.Raw, null), s2.formatter);
+    try std.testing.expectEqualStrings("Python", s2.language_id.?);
+}
+
 test "watch_count stops at the nearest root file or at the project directory" {
     var arena_impl = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_impl.deinit();
@@ -1154,21 +1251,21 @@ test "zero widths are ignored" {
     var v: ValueList = .{};
     v.set(.indent_style, "space");
     v.set(.indent_size, "0");
-    const s1 = resolve(&v).?;
+    const s1 = resolve(std.testing.allocator, &v).?;
     try std.testing.expectEqual(@as(?usize, null), s1.indent_size);
     try std.testing.expectEqual(@as(?usize, null), s1.tab_width);
 
     v.clear();
     v.set(.indent_style, "tab");
     v.set(.tab_width, "0");
-    const s2 = resolve(&v).?;
+    const s2 = resolve(std.testing.allocator, &v).?;
     try std.testing.expectEqual(@as(?usize, null), s2.indent_size);
     try std.testing.expectEqual(@as(?usize, null), s2.tab_width);
 
     v.clear();
     v.set(.indent_size, "00");
     v.set(.tab_width, "4");
-    const s3 = resolve(&v).?;
+    const s3 = resolve(std.testing.allocator, &v).?;
     try std.testing.expectEqual(@as(?usize, null), s3.indent_size);
     try std.testing.expectEqual(@as(?usize, 4), s3.tab_width);
 }
