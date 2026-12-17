@@ -144,11 +144,11 @@ fn dir_chain(a: std.mem.Allocator, path: []const u8) error{OutOfMemory}!?[]const
 fn resolve(values: *const ValueList) ?Values {
     var v = values.*;
     if (v.get(.indent_style)) |style| {
-        if (std.mem.eql(u8, style, "tab") and v.get(.indent_size) == null)
+        if (std.ascii.eqlIgnoreCase(style, "tab") and v.get(.indent_size) == null)
             v.set(.indent_size, "tab");
     }
     if (v.get(.indent_size)) |size| {
-        if (std.mem.eql(u8, size, "tab")) {
+        if (std.ascii.eqlIgnoreCase(size, "tab")) {
             if (v.get(.tab_width)) |w| v.set(.indent_size, w);
         } else if (v.get(.tab_width) == null) {
             v.set(.tab_width, size);
@@ -166,7 +166,9 @@ fn resolve(values: *const ValueList) ?Values {
 }
 
 fn enum_value(comptime T: type, value: ?[]const u8) ?T {
-    return std.meta.stringToEnum(T, value orelse return null);
+    const v = value orelse return null;
+    inline for (std.meta.tags(T)) |tag| if (std.ascii.eqlIgnoreCase(v, @tagName(tag))) return tag;
+    return null;
 }
 
 fn bool_value(value: ?[]const u8) ?bool {
@@ -232,7 +234,7 @@ fn apply_file(a: std.mem.Allocator, content: []const u8, dir: []const u8, full_p
         const prop = property(key) orelse continue;
         const full = try build_pattern(a, dir_escaped, section);
         if (!glob_match(full, full_path)) continue;
-        values.set(prop, try std.ascii.allocLowerString(a, value));
+        values.set(prop, value);
     }
 }
 
@@ -1107,6 +1109,26 @@ test "resolve_chain from contents in memory" {
     const s2 = (try resolve_chain(a, path, &.{ null, null, above })).?;
     try std.testing.expectEqual(@as(?EndOfLine, .crlf), s2.end_of_line);
     try std.testing.expect((try resolve_chain(a, path, &.{ null, null, null })) == null);
+}
+
+test "values of known properties are case-insensitive and unset removes them" {
+    var arena_impl = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_impl.deinit();
+    const a = arena_impl.allocator();
+    const path = if (builtin.os.tag == .windows) "C:\\proj\\x.c" else "/proj/x.c";
+    const upper = "root = true\n[*]\nindent_style = Tab\nend_of_line = CRLF\ninsert_final_newline = TRUE\ntab_width = 4\n";
+    const s1 = (try resolve_chain(a, path, &.{ upper, null })).?;
+    try std.testing.expectEqual(@as(?IndentStyle, .tab), s1.indent_style);
+    try std.testing.expectEqual(@as(?usize, 4), s1.indent_size);
+    try std.testing.expectEqual(@as(?EndOfLine, .crlf), s1.end_of_line);
+    try std.testing.expectEqual(@as(?bool, true), s1.insert_final_newline);
+
+    const unset = "[*.c]\nindent_style = UNSET\nend_of_line = unset\ntab_width = Unset\n";
+    const s2 = (try resolve_chain(a, path, &.{ unset, upper })).?;
+    try std.testing.expectEqual(@as(?IndentStyle, null), s2.indent_style);
+    try std.testing.expectEqual(@as(?EndOfLine, null), s2.end_of_line);
+    try std.testing.expectEqual(@as(?usize, null), s2.tab_width);
+    try std.testing.expectEqual(@as(?bool, true), s2.insert_final_newline);
 }
 
 test "watch_count stops at the nearest root file or at the project directory" {
