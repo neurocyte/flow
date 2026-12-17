@@ -1196,6 +1196,108 @@ fn change_case(ctx: command.Context, transform: CaseTransform) command.Result {
     ed.clamp(ctx.now);
 }
 
+const Shift = enum { indent, unindent };
+
+const LeadingSpace = struct { chars: usize, end: Cursor, blank: bool };
+
+fn leading_space(root: Buffer.Root, row: usize, limit: ?usize, tab_width: usize, metrics: Buffer.Metrics) LeadingSpace {
+    var pos: Cursor = .{ .row = row };
+    var chars: usize = 0;
+    var width: usize = 0;
+    while (char_at(root, pos, metrics)) |char| {
+        if (limit) |max| if (width >= max) break;
+        if (std.mem.eql(u8, char, " ")) {
+            width += 1;
+        } else if (std.mem.eql(u8, char, "\t")) {
+            width = (width / tab_width + 1) * tab_width;
+        } else return .{ .chars = chars, .end = pos, .blank = std.mem.eql(u8, char, "\n") };
+        chars += 1;
+        pos = next_boundary(root, pos, metrics);
+    }
+    return .{ .chars = chars, .end = pos, .blank = limit == null };
+}
+
+fn shifted_rows(ed: *Editor, root: Buffer.Root) ![]usize {
+    var rows: std.ArrayList(usize) = .empty;
+    errdefer rows.deinit(ed.allocator);
+    for (ed.cursels.items) |*cursel_| if (cursel_.*) |*cursel| {
+        const range = normalized(range_of(root, cursel, ed.metrics));
+        const last = if (range.empty()) range.end.row else prev_boundary(root, range.end, ed.metrics).row;
+        for (range.begin.row..last + 1) |row| try rows.append(ed.allocator, row);
+    };
+    std.mem.sort(usize, rows.items, {}, std.sort.asc(usize));
+    var unique: usize = 0;
+    for (rows.items) |row| {
+        if (unique > 0 and rows.items[unique - 1] == row) continue;
+        rows.items[unique] = row;
+        unique += 1;
+    }
+    rows.shrinkRetainingCapacity(unique);
+    return rows.toOwnedSlice(ed.allocator);
+}
+
+fn map_shift(pos: *Cursor, row: usize, shift: Shift, len: usize, stays_at_start: bool) void {
+    if (pos.row != row) return;
+    switch (shift) {
+        .indent => if (pos.col > 0 or !stays_at_start) {
+            pos.col += len;
+        },
+        .unindent => pos.col -= @min(pos.col, len),
+    }
+}
+
+fn shift_lines(ctx: command.Context, shift: Shift) command.Result {
+    const mv = tui.mainview() orelse return;
+    const ed = mv.get_active_editor() orelse return;
+    const count = repeat_of(ctx);
+    const b = try ed.buf_for_update();
+    var root = b.root;
+    const rows = try shifted_rows(ed, root);
+    defer ed.allocator.free(rows);
+    const ranges = try ed.allocator.alloc(?Selection, ed.cursels.items.len);
+    defer ed.allocator.free(ranges);
+    for (ed.cursels.items, ranges) |*cursel_, *range| {
+        range.* = null;
+        const cursel = &(cursel_.* orelse continue);
+        const sel = range_of(root, cursel, ed.metrics);
+        range.* = .{ .begin = sel.begin.to_pos(root, ed.metrics), .end = sel.end.to_pos(root, ed.metrics) };
+    }
+    const width = ed.indent_size * count;
+    for (rows) |row| {
+        var len: usize = 0;
+        switch (shift) {
+            .indent => {
+                const space = leading_space(root, row, null, ed.tab_width, ed.metrics);
+                if (space.blank) continue;
+                const text = if (ed.indent_mode == .tabs)
+                    try repeated(ed.allocator, "\t", count)
+                else
+                    try repeated(ed.allocator, " ", width - space.chars % ed.indent_size);
+                defer ed.allocator.free(text);
+                _, _, root = try root.insert_chars(row, 0, text, b.allocator, ed.metrics);
+                len = text.len;
+            },
+            .unindent => {
+                const space = leading_space(root, row, width, ed.tab_width, ed.metrics);
+                if (space.chars == 0) continue;
+                root = try root.delete_range(.{ .begin = .{ .row = row }, .end = space.end }, b.allocator, null, ed.metrics);
+                len = space.chars;
+            },
+        }
+        for (ranges) |*range_| if (range_.*) |*range| {
+            const forward = !range.begin.right_of(range.end);
+            map_shift(&range.begin, row, shift, len, !forward);
+            map_shift(&range.end, row, shift, len, forward and !range.empty());
+        };
+    }
+    for (ed.cursels.items, ranges) |*cursel_, range_| if (cursel_.*) |*cursel| if (range_) |range| {
+        set_range(root, cursel, .{ .begin = range.begin.from_pos(root, ed.metrics), .end = range.end.from_pos(root, ed.metrics) }, ed.metrics);
+    };
+    try ed.update_buf(root, ctx.now);
+    merge_ranges(ed);
+    ed.clamp(ctx.now);
+}
+
 const Yank = enum { yank, no_yank };
 
 fn delete_ranges(ctx: command.Context, yank: Yank) command.Result {
@@ -2174,6 +2276,16 @@ const cmds_ = struct {
         try ed.add_cursor_next_match(.empty_from(ctx));
     }
     pub const add_next_match_helix_meta: Meta = .{};
+
+    pub fn indent_helix(_: *void, ctx: Ctx) Result {
+        try shift_lines(ctx, .indent);
+    }
+    pub const indent_helix_meta: Meta = .{ .description = "Indent selection", .arguments = &.{.integer} };
+
+    pub fn unindent_helix(_: *void, ctx: Ctx) Result {
+        try shift_lines(ctx, .unindent);
+    }
+    pub const unindent_helix_meta: Meta = .{ .description = "Unindent selection", .arguments = &.{.integer} };
 
     pub fn switch_case_helix(_: *void, ctx: Ctx) Result {
         try change_case(ctx, Buffer.unicode.toggle_case);

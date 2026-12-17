@@ -110,8 +110,8 @@
             ["R", "replace_with_yanked"],
             ["p", "paste_after"],
 
-            [">", "indent"],
-            ["<", "unindent"],
+            [">", "indent_helix"],
+            ["<", "unindent_helix"],
 
             ["J", "join_selections"],
 
@@ -435,8 +435,8 @@
             ["R", ["replace_with_yanked"], ["enter_mode", "normal"]],
             ["p", ["paste_after"], ["enter_mode", "normal"]],
 
-            [">", "indent"],
-            ["<", "unindent"],
+            [">", ["indent_helix"], ["enter_mode", "normal"]],
+            ["<", ["unindent_helix"], ["enter_mode", "normal"]],
 
             ["J", "join_selections"],
 
