@@ -900,6 +900,7 @@ const BindingSet = struct {
     cursor_shape: ?CursorShape = null,
     mouse: MouseCommands = .{},
     focus_selection: ?[]const u8 = null,
+    mode_insert_command: ?[]const u8 = null,
     insert_command: []const u8 = "",
     hints_cache: *HintsCache,
     init_command: ?Command = null,
@@ -944,6 +945,7 @@ const BindingSet = struct {
             mouse_triple_click: ?[]const u8 = null,
             mouse_drag: ?[]const u8 = null,
             focus_selection: ?[]const u8 = null,
+            insert_command: ?[]const u8 = null,
         };
         const parsed = try std.json.parseFromValue(JsonConfig, allocator, mode_bindings, .{
             .ignore_unknown_fields = true,
@@ -964,6 +966,9 @@ const BindingSet = struct {
         self.focus_selection = if (parsed.value.focus_selection) |name|
             try allocator.dupe(u8, name)
         else if (inh) |f| f.focus_selection else null;
+        self.mode_insert_command = if (parsed.value.insert_command) |name|
+            try allocator.dupe(u8, name)
+        else if (inh) |f| f.mode_insert_command else null;
         if (parsed.value.init_command) |cmd|
             self.init_command = try Command.load(allocator, cmd)
         else if (inh) |f| {
@@ -1208,6 +1213,7 @@ const BindingSet = struct {
         self.cursor_shape = fallback.cursor_shape;
         self.mouse = fallback.mouse;
         self.focus_selection = fallback.focus_selection;
+        self.mode_insert_command = fallback.mode_insert_command;
         self.init_command = fallback.init_command;
         self.deinit_command = fallback.deinit_command;
         for (fallback.press.items) |binding| try self.press.append(allocator, binding);
@@ -1358,8 +1364,9 @@ const BindingSet = struct {
     fn flush(self: *const @This()) !void {
         if (state().input_buffer.items.len > 0) {
             defer state().input_buffer.clearRetainingCapacity();
-            if (!std.mem.eql(u8, self.insert_command, state().insert_command)) {
-                state().insert_command = self.insert_command;
+            const insert_command = self.mode_insert_command orelse self.insert_command;
+            if (!std.mem.eql(u8, insert_command, state().insert_command)) {
+                state().insert_command = insert_command;
                 state().insert_command_id = null;
             }
             if (state().enable_insert_events)
@@ -1367,7 +1374,10 @@ const BindingSet = struct {
             const id = state().insert_command_id orelse
                 command.get_id_cache(state().insert_command, &state().insert_command_id);
             if (!builtin.is_test) {
-                try command.execute(id, state().insert_command, command.fmt(.{state().input_buffer.items}));
+                if (self.mode_insert_command) |_|
+                    try command.execute(id, state().insert_command, command.fmt(.{ state().input_buffer.items, self.insert_command }))
+                else
+                    try command.execute(id, state().insert_command, command.fmt(.{state().input_buffer.items}));
             }
         }
     }
