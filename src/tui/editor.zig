@@ -8362,6 +8362,22 @@ pub const Editor = struct {
     }
     pub const select_range_meta: Meta = .{ .arguments = &.{ .integer, .integer, .integer, .integer } };
 
+    pub fn add_cursor_range(self: *Self, ctx: Context) Result {
+        var sel: Selection = .{};
+        if (!try ctx.args.match(.{
+            tp.extract(&sel.begin.row),
+            tp.extract(&sel.begin.col),
+            tp.extract(&sel.end.row),
+            tp.extract(&sel.end.col),
+        })) return error.InvalidAddCursorRangeArgument;
+        try self.push_cursor();
+        const primary = self.get_primary();
+        primary.selection = if (sel.empty()) null else sel;
+        primary.cursor = sel.end;
+        self.clamp(ctx.now);
+    }
+    pub const add_cursor_range_meta: Meta = .{ .arguments = &.{ .integer, .integer, .integer, .integer } };
+
     pub fn goto_byte_offset(self: *Self, ctx: Context) Result {
         try self.send_editor_jump_source();
         var offset: usize = 0;
