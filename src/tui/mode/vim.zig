@@ -116,7 +116,7 @@ const cmds_ = struct {
     pub const bnext_meta: Meta = .{ .description = "bnext (Next buffer/tab)" };
 
     pub fn bprevious(_: *void, ctx: Ctx) Result {
-        try cmd("next_tab", ctx);
+        try cmd("previous_tab", ctx);
     }
     pub const bprevious_meta: Meta = .{ .description = "bprevious (Previous buffer/tab)" };
 
