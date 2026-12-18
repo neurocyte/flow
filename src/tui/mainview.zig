@@ -2535,7 +2535,8 @@ const cmds = struct {
     pub const get_editors_meta: Meta = .{};
 
     /// ["editor", BUFID, view_index, event] for every event of every editor, for example
-    /// ["E", "pos", lines, row, col] or ["E", "sel", begin_row, begin_col, end_row, end_col]
+    /// ["E", "pos", lines, row, col] or ["E", "sel", begin_row, begin_col, end_row, end_col, "chars", chars]
+    /// or ["E", "sel", begin_row, begin_col, end_row, end_col, "lines", lines]
     /// rows and columns in events are 0-based, columns are screen columns
     /// the subscription continues until the client disconnects
     pub fn follow_editors(self: *Self, ctx: Ctx) Result {
@@ -4188,7 +4189,11 @@ pub fn handle_editor_event(self: *Self, editor: *ed.Editor, m: tp.message) tp.re
     if (try m.match(.{ "E", "sel", tp.more })) {
         if (try m.match(.{ tp.any, tp.any, "none" }))
             return self.clear_auto_find(editor);
-        if (try m.match(.{ tp.any, tp.any, tp.extract(&sel.begin.row), tp.extract(&sel.begin.col), tp.extract(&sel.end.row), tp.extract(&sel.end.col) })) {
+        var unit: []const u8 = "";
+        var size: usize = 0;
+        if (try m.match(.{ tp.any, tp.any, tp.extract(&sel.begin.row), tp.extract(&sel.begin.col), tp.extract(&sel.end.row), tp.extract(&sel.end.col), tp.extract(&unit), tp.extract(&size) })) {
+            if (!tui.is_interesting_selection(unit, size))
+                return self.clear_auto_find(editor);
             if (tui.config().enable_auto_find) {
                 if (editor.find_selection_match(sel)) |_| return;
                 sel.normalize();

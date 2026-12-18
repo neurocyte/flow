@@ -100,11 +100,13 @@ pub fn receive(self: *Self, _: *ButtonType, _: tp.pid_ref, m: tp.message) error{
         self.format();
     } else if (try m.match(.{ "E", "sel", tp.more })) {
         var sel: ed.Selection = undefined;
+        var unit: []const u8 = "";
+        var size: usize = 0;
         if (try m.match(.{ tp.any, tp.any, "none" })) {
             self.matches = 0;
             self.selection = null;
-        } else if (try m.match(.{ tp.any, tp.any, tp.extract(&sel.begin.row), tp.extract(&sel.begin.col), tp.extract(&sel.end.row), tp.extract(&sel.end.col) })) {
-            self.selection = sel;
+        } else if (try m.match(.{ tp.any, tp.any, tp.extract(&sel.begin.row), tp.extract(&sel.begin.col), tp.extract(&sel.end.row), tp.extract(&sel.end.col), tp.extract(&unit), tp.extract(&size) })) {
+            self.selection = if (tui.is_interesting_selection(unit, size)) sel else null;
         }
         self.format();
     }

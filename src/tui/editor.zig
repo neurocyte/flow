@@ -2954,7 +2954,33 @@ pub const Editor = struct {
     }
 
     fn send_editor_selection_changed(self: *const Self, sel: Selection) !void {
-        _ = try self.handlers.msg(.{ "E", "sel", sel.begin.row, sel.begin.col, sel.end.row, sel.end.col });
+        if (sel.begin.row == sel.end.row or (sel.begin.row + 1 == sel.end.row and sel.end.col == 0)) {
+            _ = try self.handlers.msg(.{ "E", "sel", sel.begin.row, sel.begin.col, sel.end.row, sel.end.col, "chars", self.selection_chars(sel) });
+        } else {
+            const lines = sel.end.row - sel.begin.row;
+            _ = try self.handlers.msg(.{ "E", "sel", sel.begin.row, sel.begin.col, sel.end.row, sel.end.col, "lines", if (sel.end.col == 0) lines else lines + 1 });
+        }
+    }
+
+    fn selection_chars(self: *const Self, sel: Selection) usize {
+        const root = self.buf_root() catch return 0;
+        const Ctx = struct {
+            begin: usize,
+            end: ?usize,
+            col: usize = 0,
+            chars: usize = 0,
+            fn walker(ctx_: *anyopaque, egc: []const u8, wcwidth: usize, _: Buffer.Metrics) Buffer.Walker {
+                const ctx = @as(*@This(), @ptrCast(@alignCast(ctx_)));
+                if (ctx.end) |end| if (ctx.col >= end) return Buffer.Walker.stop;
+                if (ctx.col >= ctx.begin) ctx.chars += 1;
+                if (egc[0] == '\n') return Buffer.Walker.stop;
+                ctx.col += wcwidth;
+                return Buffer.Walker.keep_walking;
+            }
+        };
+        var ctx: Ctx = .{ .begin = sel.begin.col, .end = if (sel.begin.row == sel.end.row) sel.end.col else null };
+        root.walk_egc_forward(sel.begin.row, Ctx.walker, &ctx, self.metrics) catch return 0;
+        return ctx.chars;
     }
 
     fn send_editor_selection_removed(self: *const Self) !void {

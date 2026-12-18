@@ -13,6 +13,7 @@
         "focus_selection": "focus_selection_helix",
         "line_numbers": "relative",
         "cursor": "block",
+        "min_selection_chars": 2,
         "press": [
             ["ctrl+b", "page_up"],
             ["ctrl+f", "page_down"],
@@ -269,6 +270,7 @@
         "name": "INS",
         "line_numbers": "absolute",
         "cursor": "beam",
+        "min_selection_chars": 2,
         "insert_command": "insert_char",
         "init_command": ["pause_undo_history"],
         "deinit_command": ["resume_undo_history"],
@@ -330,6 +332,7 @@
         "focus_selection": "focus_selection_helix",
         "line_numbers": "relative",
         "cursor": "block",
+        "min_selection_chars": 2,
         "init_command": ["enable_selection"],
         "press": [
 

@@ -3902,6 +3902,12 @@ pub fn get_mode() []const u8 {
         "INI";
 }
 
+pub fn is_interesting_selection(unit: []const u8, size: usize) bool {
+    if (!std.mem.eql(u8, unit, "chars")) return true;
+    const mode = if (get_keybind_mode()) |mode| mode.min_selection_chars orelse 0 else 0;
+    return size >= @max(config().min_selection_chars, mode);
+}
+
 pub fn get_keybind_mode() ?Mode {
     const self = current();
     return self.input_mode_ orelse self.delayed_init_input_mode;
