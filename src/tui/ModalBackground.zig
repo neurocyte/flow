@@ -85,12 +85,13 @@ pub fn State(ctx_type: type) type {
         }
 
         pub fn render(self: *Self, _: *const Widget.Theme) bool {
-            if (!tui.config().enable_modal_dim) return false;
-            if (self.opts.effect == .none) return false;
-
             const root = tui.plane();
             const screen = root.window.screen;
             self.layer.resize(screen.width, screen.height, screen.width_pix, screen.height_pix) catch return false;
+
+            if (!tui.config().enable_modal_dim) return false;
+            if (self.opts.effect == .none) return false;
+
             self.layer.z_index = .modal;
             self.layer.origin_px_x = 0;
             self.layer.origin_px_y = 0;
