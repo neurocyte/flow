@@ -30,7 +30,6 @@ max_ypx: i32 = 8,
 
 event_sink: EventHandler,
 hover: bool = false,
-pointer_over: bool = false,
 active: bool = false,
 hidden: bool = false,
 precise: bool = false,
@@ -83,6 +82,7 @@ pub fn handle_event(self: *Self, _: tp.pid_ref, m: tp.message) tp.result {
 pub fn receive(self: *Self, from: tp.pid_ref, m: tp.message) error{Exit}!bool {
     var coord: MouseEvent.Coord = undefined;
     var btn: MouseEvent.Button = .none;
+    var hover: bool = false;
 
     if (self.forward_scroll and (try m.match(.{ "scroll", tp.more }) or
         (try m.match(.{ MouseEvent.Type.press, tp.extract(&btn), tp.more }) and is_wheel(btn))))
@@ -94,6 +94,7 @@ pub fn receive(self: *Self, from: tp.pid_ref, m: tp.message) error{Exit}!bool {
     if (try m.match(.{ MouseEvent.Type.press, MouseEvent.Button.left, tp.extract(&coord), tp.any })) {
         const cell = coord.to_cell(self.plane.mouse_geometry());
         self.active = true;
+        tui.capture_hover(.left);
         self.update_max_ypx(cell.yoffset);
         self.click_at(cell.row, cell.yoffset);
         return true;
@@ -105,7 +106,6 @@ pub fn receive(self: *Self, from: tp.pid_ref, m: tp.message) error{Exit}!bool {
         return true;
     } else if (try m.match(.{ MouseEvent.Type.release, MouseEvent.Button.left, tp.more })) {
         self.active = false;
-        self.hover = self.pointer_over;
         tui.need_render(@src());
         return true;
     } else if (try m.match(.{ MouseEvent.Type.drag, MouseEvent.Button.left, tp.extract(&coord), tp.any })) {
@@ -114,8 +114,8 @@ pub fn receive(self: *Self, from: tp.pid_ref, m: tp.message) error{Exit}!bool {
         self.update_max_ypx(cell.yoffset);
         self.drag_to(cell.row, cell.yoffset);
         return true;
-    } else if (try m.match(.{ "H", tp.extract(&self.pointer_over) })) {
-        if (!self.active) self.set_hover(self.pointer_over);
+    } else if (try m.match(.{ "H", tp.extract(&hover) })) {
+        self.set_hover(hover);
         return true;
     }
 
