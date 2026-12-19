@@ -107,6 +107,7 @@ logger: log.Logger,
 drag_source: ?Widget = null,
 drag_button: MouseEvent.Button = .none,
 drag_press: ?struct { coord: MouseEvent.Coord, button: MouseEvent.Button } = null,
+hover_capture: ?MouseEvent.Button = null,
 scroll: MouseEvent.Scroll.Accumulator = .init,
 dark_theme: Widget.Theme,
 light_theme: Widget.Theme,
@@ -1283,6 +1284,10 @@ fn dispatch_mouse(ctx: *anyopaque, coord: MouseEvent.Coord, cbor_msg: []const u8
         self.drag_press = null;
     };
     self.maybe_reset_drag_source(btn);
+    if (self.hover_capture == btn and (m.match(.{ MouseEvent.Type.release, tp.more }) catch false)) {
+        self.hover_capture = null;
+        _ = self.update_hover(coord) catch {};
+    }
 }
 
 fn dispatch_scroll(self: *Self, scroll: MouseEvent.Scroll.Input) void {
@@ -1749,6 +1754,8 @@ fn send_wheel_presses(w: Widget, from: tp.pid_ref, event: MouseEvent.Scroll) tp.
 fn update_hover(self: *Self, coord: MouseEvent.Coord) !?Widget {
     self.last_hover = coord;
     @import("keyhints.zig").mouse_moved();
+    if (self.hover_capture != null) if (self.hover_focus) |h| if (self.is_live_widget_ptr(h))
+        return h;
     if (coord.x >= 0 and coord.y >= 0) if (self.find_coord_widget(coord)) |w| {
         if (if (self.hover_focus) |h| h.ptr != w.ptr else true) {
             tp.trace(tp.channel.debug, .{ "update_hover", if (self.hover_focus) |h| @as(u64, @intFromPtr(h.ptr)) else 0, @as(u64, @intFromPtr(w.ptr)) });
@@ -3922,6 +3929,10 @@ pub fn update_drag_source(drag_source: Widget, btn: MouseEvent.Button) void {
 fn set_drag_source(self: *Self, drag_source: ?Widget, btn: MouseEvent.Button) void {
     self.drag_source = drag_source;
     self.drag_button = btn;
+}
+
+pub fn capture_hover(btn: MouseEvent.Button) void {
+    current().hover_capture = btn;
 }
 
 pub fn get_drag_source() struct { ?Widget, MouseEvent.Button } {
