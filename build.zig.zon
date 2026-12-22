@@ -88,8 +88,8 @@
             .lazy = true,
         },
         .regex = .{
-            .url = "git+https://github.com/quangdn42/regex.zig?ref=zig-0.17#05f09f23c61a7d08ad85256c0300cb18d89d85ef",
-            .hash = "regex-0.2.0-V8KKSc5OBAAEU6Uycs0NFSRtnVak__NqaocwJOr7BP5d",
+            .url = "git+https://github.com/quangdn42/regex.zig?ref=v0.3.0#f665847cca8e6c87584200f727414046bea80e34",
+            .hash = "regex-0.3.0-V8KKSYytBADBlb38wsv957RMtUrHoqlwt6tzdfuupZgX",
         },
         .nightwatch = .{
             .url = "git+https://github.com/neurocyte/nightwatch?ref=master#421667358e907be504918f339f3d09a42fc1c90a",
