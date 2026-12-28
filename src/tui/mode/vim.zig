@@ -428,6 +428,11 @@ const cmds_ = struct {
     }
     pub const move_long_word_right_vim_meta: Meta = .{ .description = "Move cursor right by WORD (vim)", .arguments = &.{.integer} };
 
+    pub fn move_long_word_right_end_vim(_: *void, ctx: Ctx) Result {
+        try move_cursors(ctx, move_cursor_long_word_right_end_vim);
+    }
+    pub const move_long_word_right_end_vim_meta: Meta = .{ .description = "Move cursor right by end of WORD (vim)", .arguments = &.{.integer} };
+
     pub fn pause_undo_history_vim(_: *void, ctx: Ctx) Result {
         const mv = tui.mainview() orelse return;
         const ed = mv.get_active_editor() orelse return;
@@ -719,6 +724,11 @@ const cmds_ = struct {
         try visual_move(ctx, visual_cursor_long_word_right);
     }
     pub const visual_long_word_right_meta: Meta = .{ .description = "Extend selection right by WORD (vim visual)", .arguments = &.{.integer} };
+
+    pub fn visual_long_word_right_end(_: *void, ctx: Ctx) Result {
+        try visual_move(ctx, visual_cursor_long_word_right_end);
+    }
+    pub const visual_long_word_right_end_meta: Meta = .{ .description = "Extend selection right to end of WORD (vim visual)", .arguments = &.{.integer} };
 
     pub fn visual_long_word_left(_: *void, ctx: Ctx) Result {
         try visual_move(ctx, visual_cursor_long_word_left);
@@ -2744,6 +2754,10 @@ fn move_cursor_long_word_left_vim(root: Buffer.Root, cursor: *Cursor, metrics: B
     try word_move_vim(root, cursor, metrics, .word_left, .long_word, .normal);
 }
 
+fn move_cursor_long_word_right_end_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try word_move_vim(root, cursor, metrics, .word_end, .long_word, .normal);
+}
+
 // in the visual modes the head can go one past the last character, onto the line end
 fn visual_cursor_right(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
     if (is_eol_vim(root, cursor, metrics)) return error.Stop;
@@ -2768,6 +2782,10 @@ fn visual_cursor_long_word_right(root: Buffer.Root, cursor: *Cursor, metrics: Bu
 
 fn visual_cursor_long_word_left(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
     try word_move_vim(root, cursor, metrics, .word_left, .long_word, .visual);
+}
+
+fn visual_cursor_long_word_right_end(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    try word_move_vim(root, cursor, metrics, .word_end, .long_word, .visual);
 }
 
 const VisualRange = struct { anchor: Cursor, head: Cursor };

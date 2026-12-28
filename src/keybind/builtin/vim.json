@@ -65,6 +65,7 @@
             ["b", "move_word_left_vim"],
             ["W", "move_long_word_right_vim"],
             ["B", "move_long_word_left_vim"],
+            ["E", "move_long_word_right_end_vim"],
 
             ["^", "smart_move_begin"],
             ["$", "move_end_vim"],
@@ -390,6 +391,7 @@
             ["b", "visual_word_left"],
             ["W", "visual_long_word_right"],
             ["B", "visual_long_word_left"],
+            ["E", "visual_long_word_right_end"],
 
             ["^", "visual_first_non_blank"],
             ["$", "visual_end"],
@@ -537,6 +539,7 @@
             ["b", "visual_word_left"],
             ["W", "visual_long_word_right"],
             ["B", "visual_long_word_left"],
+            ["E", "visual_long_word_right_end"],
 
             ["^", "visual_first_non_blank"],
             ["$", "visual_end"],
