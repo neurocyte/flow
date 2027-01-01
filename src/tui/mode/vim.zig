@@ -2280,15 +2280,22 @@ fn move_cursor_right_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Met
     if (!is_last_char_vim(root, cursor, metrics)) cursor.move_right(root, metrics) catch {};
 }
 
+fn clamp_vertical_move_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
+    if (!is_eol_vim(root, cursor, metrics)) return;
+    const target = cursor.target;
+    try move_cursor_left_vim(root, cursor, metrics);
+    cursor.target = target;
+}
+
 fn move_cursor_up_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
     try cursor.move_up(root, metrics);
-    if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
+    try clamp_vertical_move_vim(root, cursor, metrics);
 }
 
 fn move_cursor_down_vim(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
     if (cursor.row >= last_line_vim(root, metrics)) return error.Stop;
     try cursor.move_down(root, metrics);
-    if (is_eol_vim(root, cursor, metrics)) try move_cursor_left_vim(root, cursor, metrics);
+    try clamp_vertical_move_vim(root, cursor, metrics);
 }
 
 fn move_cursor_up_visual(root: Buffer.Root, cursor: *Cursor, metrics: Buffer.Metrics) error{Stop}!void {
@@ -3752,3 +3759,10 @@ fn find_bracket_pair(root: Buffer.Root, cursel: *CurSel, metrics: Buffer.Metrics
 
     return error.Stop;
 }
+
+// exports for unittests
+pub const test_internal = struct {
+    pub const up = move_cursor_up_vim;
+    pub const down = move_cursor_down_vim;
+    pub const end = move_cursor_last_char_vim;
+};
